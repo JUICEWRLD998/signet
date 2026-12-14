@@ -1,0 +1,27 @@
+# Secrets & keys
+.env
+.env.*
+*.key
+*.pem
+*.mnemonic
+*.seed
+keybase/
+
+# Internal planning notes (local only)
+BRIEF.md
+research/
+
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+.vercel/
+.next/
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
