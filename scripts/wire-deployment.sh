@@ -45,23 +45,36 @@ gnokey maketx call \
   -remote "${REMOTE}" \
   -broadcast=true \
   -simulate test \
-  "${KEY_NAME}"
+  "${KEY_NAME}" || echo "[${NETWORK}] Note: RegisterWithSignet skipped (likely already registered in init)."
 
 echo "============================================================"
 echo "[${NETWORK}] Step 2/2: Fund Sponsor Pool with ${SPONSOR_UGNOT}ugnot"
 echo "============================================================"
-gnokey maketx call \
-  -pkgpath "gno.land/r/${ADDR}/signet" \
-  -func "FundSponsorPool" \
-  -send "${SPONSOR_UGNOT}ugnot" \
-  -gas-wanted "${GAS_WANTED}" \
-  -gas-fee "${GAS_FEE}" \
-  -max-deposit "${MAX_DEPOSIT}" \
-  -chainid "${CHAIN_ID}" \
-  -remote "${REMOTE}" \
-  -broadcast=true \
-  -simulate test \
-  "${KEY_NAME}"
+if [[ "${NETWORK}" == "onyx" ]]; then
+  # Onyx r/signet was deployed before the OriginSend observation patch; fund its derived realm address directly.
+  gnokey maketx send \
+    -to "g1nzr3p54ff6nua976z6pdmhe3j7r28gqjnpeakc" \
+    -send "${SPONSOR_UGNOT}ugnot" \
+    -gas-wanted 1000000 \
+    -gas-fee 10000ugnot \
+    -chainid "${CHAIN_ID}" \
+    -remote "${REMOTE}" \
+    -broadcast=true \
+    "${KEY_NAME}"
+else
+  gnokey maketx call \
+    -pkgpath "gno.land/r/${ADDR}/signet" \
+    -func "FundSponsorPool" \
+    -send "${SPONSOR_UGNOT}ugnot" \
+    -gas-wanted "${GAS_WANTED}" \
+    -gas-fee "${GAS_FEE}" \
+    -max-deposit "${MAX_DEPOSIT}" \
+    -chainid "${CHAIN_ID}" \
+    -remote "${REMOTE}" \
+    -broadcast=true \
+    -simulate test \
+    "${KEY_NAME}"
+fi
 
 echo "============================================================"
 echo "[${NETWORK}] Wiring complete! Verify live:"

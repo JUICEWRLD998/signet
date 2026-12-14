@@ -4,6 +4,7 @@ import (
 	"chain"
 	"chain/banker"
 	"chain/runtime"
+	"chain/runtime/unsafe"
 	"encoding/hex"
 	"strconv"
 	"strings"
@@ -105,10 +106,14 @@ func existsTarget(name string) bool {
 // --- Sponsor Pool (Held strictly in Signet's primary realm address, isolated from user sub-addresses) ---
 
 // FundSponsorPool accepts attached ugnot to fund capped onboarding grants for new Passkey accounts.
+// Explicitly observes the OriginSend envelope per Gno v1.8.1's UnobservedSendError guard.
 func FundSponsorPool(cur realm) int64 {
-	ob := banker.NewBanker(banker.BankerTypeOriginSend, cur)
+	runtime.AssertOriginCall()
+	sent := unsafe.OriginSend()
+	if sent.AmountOf("ugnot") <= 0 {
+		panic("signet: attach positive ugnot to fund sponsor pool")
+	}
 	rb := banker.NewReadonlyBanker()
-	_ = ob
 	return rb.GetCoin(cur.Address(), "ugnot")
 }
 
