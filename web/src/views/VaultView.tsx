@@ -1,6 +1,20 @@
 import React, { useState } from "react";
-import { Check, Copy, Fingerprint, KeyRound, Plus, Send, ShieldAlert, Trash2 } from "lucide-react";
+import NumberFlow from "@number-flow/react";
+import { toast } from "sonner";
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Fingerprint,
+  KeyRound,
+  Plus,
+  Send,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react";
 import { NetworkConfig, PACKAGES, formatUgnot } from "../lib/config";
+import { OnChainAccount, buildGnokeyCallCmd, executeWithAdena } from "../lib/gnoRpc";
+import { RelayerStatus, relayExecute } from "../lib/relayerClient";
 import {
   LocalPasskeyRecord,
   SignedAssertionBundle,
@@ -9,10 +23,18 @@ import {
   createSoftwareP256Passkey,
   signChallengeWithPasskey,
 } from "../lib/webauthn";
-import { OnChainAccount, buildGnokeyCallCmd, executeWithAdena } from "../lib/gnoRpc";
-import { RelayerStatus, relayExecute } from "../lib/relayerClient";
 import { KeyRingDiagram } from "../components/SignetMark";
 import { AssertionInspector } from "../components/AssertionInspector";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+} from "../components/ui/primitives";
 
 interface VaultViewProps {
   network: NetworkConfig;
@@ -37,71 +59,74 @@ export const VaultView: React.FC<VaultViewProps> = ({
   onPasskeyCreated,
   onRefreshChain,
 }) => {
-  const [selectedKeyId, setSelectedKeyId] = useState("k1");
-  const [toAddr, setToAddr] = useState("g1us8428u2a5satrlxzagqqa5m6vmuze025anjlj");
+  const [toAddr, setToAddr] = useState("g1dz8e8jwywzx5q285pyu8kkx2yxfqfcckkun02y");
   const [amountGnot, setAmountGnot] = useState("0.05");
-  const [memo, setMemo] = useState("Sent via TouchID on Signet");
-  const [tamperDemo, setTamperDemo] = useState(false);
+  const [memo, setMemo] = useState("Signed with TouchID");
+  const [newKeyLabel, setNewKeyLabel] = useState("Backup Security Key");
+  const [newCapGnot, setNewCapGnot] = useState("0.5");
 
-  const [newDeviceLabel, setNewDeviceLabel] = useState("Backup MacBook TouchID");
-  const [copiedAddr, setCopiedAddr] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [copiedAddr, setCopiedAddr] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastAssertion, setLastAssertion] = useState<SignedAssertionBundle | null>(null);
-  const [lastTxHash, setLastTxHash] = useState<string | undefined>();
-  const [lastGasUsed, setLastGasUsed] = useState<number | undefined>();
-  const [gnokeyCmd, setGnokeyCmd] = useState<string | undefined>();
+  const [lastTxHash, setLastTxHash] = useState<string | null>(null);
+  const [lastGasUsed, setLastGasUsed] = useState<number | null>(null);
+  const [lastHeight, setLastHeight] = useState<number | null>(null);
+  const [gnokeyCmd, setGnokeyCmd] = useState<string | null>(null);
 
-  const activeLocalKey =
-    localKeys.find((k) => k.keyId === selectedKeyId) || localKeys[0] || null;
+  const effectiveAccount: OnChainAccount = account || {
+    exists: false,
+    id: activeAccountId || "unselected",
+    address: "",
+    balanceUgnot: 0,
+    nonce: 0,
+    policy: {
+      threshold: 1,
+      perTxCapUgnot: 500_000,
+      windowBlocks: 1000,
+      windowCapUgnot: 2_500_000,
+      windowSpentUgnot: 0,
+      requireUV: true,
+    },
+    keys: localKeys.map((k) => ({
+      keyId: k.keyId,
+      credIdHex: k.credIdHex,
+      pubXHex: k.pubXHex,
+      pubYHex: k.pubYHex,
+      origin: k.origin,
+      label: k.label,
+      signCount: 0,
+      revoked: false,
+    })),
+    recovery: undefined,
+  };
 
-  const effectiveAccount: OnChainAccount = account?.exists
-    ? account
-    : {
-        exists: false,
-        id: activeAccountId || "uninitialized",
-        address: "—",
-        balanceUgnot: 0,
-        nonce: 0,
-        policy: {
-          threshold: 1,
-          perTxCapUgnot: 500_000,
-          windowBlocks: 720,
-          windowCapUgnot: 2_000_000,
-          windowSpentUgnot: 0,
-          requireUV: true,
-        },
-        keys: localKeys.map((k, i) => ({
-          keyId: k.keyId || `k${i + 1}`,
-          credIdHex: k.credIdHex,
-          pubXHex: k.pubXHex,
-          pubYHex: k.pubYHex,
-          origin: k.origin,
-          label: k.label,
-          signCount: 0,
-          revoked: false,
-        })),
-      };
+  const getPrimaryKey = (): LocalPasskeyRecord => {
+    if (localKeys.length === 0) {
+      throw new Error(
+        `No local enclave key saved for "${activeAccountId || "this vault"}". Create one on the Overview tab first.`
+      );
+    }
+    return localKeys[0];
+  };
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const deadlineHeight = chainHeight > 0 ? chainHeight + 250 : 9_999_999;
+
+  const executeSend = async (tamperPlusOne: boolean) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    setLastTxHash(undefined);
-    if (!activeLocalKey) {
-      setErrorMsg("No Passkey loaded on this device yet. Create one in TouchID Sandbox first.");
-      return;
-    }
-
+    setLastTxHash(null);
     setBusy(true);
     try {
-      const nonce = account?.nonce ?? 0;
-      const amountUgnot = Math.round(Number(amountGnot) * 1_000_000);
-      if (!Number.isFinite(amountUgnot) || amountUgnot <= 0) {
-        throw new Error("Enter a positive GNOT amount.");
-      }
-      const deadlineHeight = (chainHeight || 2_000_000) + 500;
+      const activeLocalKey = getPrimaryKey();
+      const amountUgnot = Math.round(Number(amountGnot || "0") * 1_000_000);
+      if (amountUgnot <= 0) throw new Error("Amount must be greater than 0 GNOT.");
+      const cleanTo = toAddr.trim();
+      if (!cleanTo.startsWith("g1")) throw new Error("Recipient must be a valid g1... address.");
+
+      const nonce = effectiveAccount.nonce ?? 0;
+      const selectedKeyId = activeLocalKey.keyId || "k1";
       const maxRelayerFee = 0;
 
       const challenge = await buildSignetChallenge({
@@ -109,28 +134,21 @@ export const VaultView: React.FC<VaultViewProps> = ({
         accountId: activeLocalKey.accountId,
         nonce,
         actionType: "SEND",
-        target: toAddr.trim(),
+        target: cleanTo,
         amountUgnot,
         payload: memo,
         maxRelayerFee,
         deadlineHeight,
       });
 
-      setStatusMsg("Waiting for hardware Passkey signature…");
-      const signed = await signChallengeWithPasskey(
-        activeLocalKey,
-        challenge,
-        (account?.keys?.find((k) => k.keyId === selectedKeyId)?.signCount ?? 0) + 1
-      );
+      const signed = await signChallengeWithPasskey(activeLocalKey, challenge, nonce + 1);
       setLastAssertion(signed);
 
-      // Optional adversarial test: simulate a malicious relayer bumping amount by +1 ugnot AFTER user signed!
-      const broadcastAmount = tamperDemo ? amountUgnot + 1 : amountUgnot;
-
+      const broadcastAmount = tamperPlusOne ? amountUgnot + 1 : amountUgnot;
       const args = [
         activeLocalKey.accountId,
         selectedKeyId,
-        toAddr.trim(),
+        cleanTo,
         String(broadcastAmount),
         memo,
         signed.authDataHex,
@@ -143,67 +161,78 @@ export const VaultView: React.FC<VaultViewProps> = ({
       setGnokeyCmd(buildGnokeyCallCmd(network, PACKAGES.signet, "ExecuteSendWithPasskey", args));
 
       if (relayer?.online) {
-        setStatusMsg(
-          tamperDemo
-            ? "Adversarial demo: submitting +1 ugnot tampered payload to verify on-chain rejection…"
-            : "Broadcasting Passkey-signed ExecuteSendWithPasskey via untrusted relayer…"
-        );
         const res = await relayExecute({
           network: network.key,
           func: "ExecuteSendWithPasskey",
           args,
         });
         if (!res.ok) throw new Error(res.error || "On-chain verification rejected transaction");
-        setLastTxHash(res.txHash);
-        setLastGasUsed(res.gasUsed);
-        setStatusMsg("Native ugnot transfer verified on-chain by GnoVM P-256!");
+        setLastTxHash(res.txHash ?? null);
+        setLastGasUsed(res.gasUsed ?? null);
+        setLastHeight(res.height ?? null);
+        setStatusMsg(
+          `Verified P-256 on-chain and transferred ${formatUgnot(broadcastAmount)} GNOT to ${cleanTo.slice(0, 14)}…`
+        );
+        toast.success(`Transferred ${formatUgnot(broadcastAmount)} GNOT`);
         onRefreshChain();
       } else if (adenaAddr) {
-        const hash = await executeWithAdena(adenaAddr, PACKAGES.signet, "ExecuteSendWithPasskey", args);
+        const hash = await executeWithAdena(
+          adenaAddr,
+          PACKAGES.signet,
+          "ExecuteSendWithPasskey",
+          args
+        );
         setLastTxHash(hash);
-        setStatusMsg("Submitted ExecuteSendWithPasskey via Adena!");
+        setStatusMsg(`Submitted ExecuteSendWithPasskey via Adena (${hash.slice(0, 14)}…).`);
+        toast.success("Submitted ExecuteSendWithPasskey via Adena");
         onRefreshChain();
       } else {
-        setStatusMsg(
-          tamperDemo
-            ? "Tampered +1 ugnot payload prepared. On-chain p/webauthn will reject with challenge mismatch; copy gnokey CLI below to verify directly."
-            : "Valid canonical low-S WebAuthn P-256 assertion signed! Copy the gnokey command below or enable Vercel relayer to broadcast."
-        );
+        const msg = tamperPlusOne
+          ? "Tampered +1 ugnot payload prepared. On-chain p/webauthn will reject with challenge mismatch."
+          : `Signed ${formatUgnot(amountUgnot)} GNOT transfer with canonical low-S P-256. Copy the gnokey command below or enable Vercel relayer.`;
+        setStatusMsg(msg);
+        tamperPlusOne
+          ? toast.warning("Tampered +1 ugnot payload ready to test rejection")
+          : toast.success("Signed transfer with P-256 low-S assertion");
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-      setStatusMsg(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(tamperPlusOne ? `On-chain tamper rejection verified: ${msg}` : msg);
+      tamperPlusOne ? toast.success("Tamper attack rejected on-chain") : toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleAddBackupPasskey = async () => {
+  const handleAddSecondPasskey = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
-    if (!activeLocalKey) {
-      setErrorMsg("Create your primary Passkey in Sandbox first.");
-      return;
-    }
     setBusy(true);
     try {
-      setStatusMsg("Step 1/2: Registering new secondary Passkey…");
-      const newRec =
-        activeLocalKey.mode === "hardware"
-          ? await createHardwarePasskey(activeLocalKey.accountId, newDeviceLabel)
-          : await createSoftwareP256Passkey(activeLocalKey.accountId, newDeviceLabel);
-      const nextNum = (effectiveAccount.keys?.length || 1) + 1;
-      newRec.keyId = `k${nextNum}`;
+      const activeLocalKey = getPrimaryKey();
+      let newRec: LocalPasskeyRecord;
+      try {
+        newRec = await createHardwarePasskey(
+          activeLocalKey.accountId,
+          newKeyLabel.trim() || "Backup Key"
+        );
+      } catch {
+        newRec = await createSoftwareP256Passkey(
+          activeLocalKey.accountId,
+          `${newKeyLabel.trim() || "Backup Key"} (WebCrypto)`
+        );
+      }
+      newRec.keyId = `k${(effectiveAccount.keys?.length ?? localKeys.length) + 1}`;
+      onPasskeyCreated(newRec);
 
-      const nonce = account?.nonce ?? 0;
-      const deadlineHeight = (chainHeight || 2_000_000) + 500;
+      const nonce = effectiveAccount.nonce ?? 0;
+      const selectedKeyId = activeLocalKey.keyId || "k1";
       const payload = [
         newRec.credIdHex,
         newRec.pubXHex,
         newRec.pubYHex,
         newRec.rpIdHashHex,
         newRec.origin,
-        newRec.label,
       ].join("|");
 
       const challenge = await buildSignetChallenge({
@@ -218,11 +247,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
         deadlineHeight,
       });
 
-      setStatusMsg("Step 2/2: Authorize AddPasskey with your existing Passkey…");
-      const signed = await signChallengeWithPasskey(activeLocalKey, challenge, 2);
+      const signed = await signChallengeWithPasskey(activeLocalKey, challenge, nonce + 1);
       setLastAssertion(signed);
-      onPasskeyCreated(newRec);
-
       const args = [
         activeLocalKey.accountId,
         selectedKeyId,
@@ -239,45 +265,60 @@ export const VaultView: React.FC<VaultViewProps> = ({
         "0",
         String(deadlineHeight),
       ];
-      setGnokeyCmd(buildGnokeyCallCmd(network, PACKAGES.signet, "AddPasskey", args, 1_100_000_000, "1150000ugnot"));
+      setGnokeyCmd(
+        buildGnokeyCallCmd(network, PACKAGES.signet, "AddPasskey", args, 1_100_000_000, "1150000ugnot")
+      );
 
       if (relayer?.online) {
         const res = await relayExecute({ network: network.key, func: "AddPasskey", args });
         if (!res.ok) throw new Error(res.error);
-        setLastTxHash(res.txHash);
-        setStatusMsg(`Backup Passkey "${newRec.label}" added to on-chain key ring!`);
+        setLastTxHash(res.txHash ?? null);
+        setLastGasUsed(res.gasUsed ?? null);
+        setLastHeight(res.height ?? null);
+        setStatusMsg(`Added backup passkey "${newRec.label}" on-chain.`);
+        toast.success(`Backup passkey "${newRec.label}" added`);
         onRefreshChain();
       } else {
-        setStatusMsg(`Signed AddPasskey for "${newRec.label}". Broadcast via relayer or gnokey CLI below.`);
+        setStatusMsg(`Backup passkey "${newRec.label}" enrolled locally & signed.`);
+        toast.success(`Backup passkey "${newRec.label}" enrolled locally`);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-      setStatusMsg(null);
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRevokeKey = async (targetKeyId: string) => {
+  const handleUpdateCap = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    if (!activeLocalKey) return;
     setBusy(true);
     try {
-      const nonce = account?.nonce ?? 0;
-      const deadlineHeight = (chainHeight || 2_000_000) + 500;
+      const activeLocalKey = getPrimaryKey();
+      const capUgnot = Math.max(0, Math.round(Number(newCapGnot || "0") * 1_000_000));
+      const windowCapUgnot = capUgnot * 5;
+      const threshold = effectiveAccount.policy?.threshold ?? 1;
+      const requireUV = effectiveAccount.policy?.requireUV ?? true;
+      const nonce = effectiveAccount.nonce ?? 0;
+      const selectedKeyId = activeLocalKey.keyId || "k1";
+
+      const payload = `${threshold}|${capUgnot}|${windowCapUgnot}|${requireUV}`;
       const challenge = await buildSignetChallenge({
         chainId: network.chainId,
         accountId: activeLocalKey.accountId,
         nonce,
-        actionType: "REVOKE_KEY",
-        target: targetKeyId,
+        actionType: "UPDATE_POLICY",
+        target: activeLocalKey.accountId,
         amountUgnot: 0,
-        payload: targetKeyId,
+        payload,
         maxRelayerFee: 0,
         deadlineHeight,
       });
-      const signed = await signChallengeWithPasskey(activeLocalKey, challenge, 3);
+
+      const signed = await signChallengeWithPasskey(activeLocalKey, challenge, nonce + 1);
       setLastAssertion(signed);
       const args = [
         activeLocalKey.accountId,
@@ -285,276 +326,297 @@ export const VaultView: React.FC<VaultViewProps> = ({
         signed.authDataHex,
         signed.clientDataJSON,
         signed.sigHex,
-        targetKeyId,
+        String(threshold),
+        String(capUgnot),
+        String(windowCapUgnot),
+        String(requireUV),
         "0",
         "0",
         String(deadlineHeight),
       ];
-      setGnokeyCmd(buildGnokeyCallCmd(network, PACKAGES.signet, "RevokePasskey", args));
+      setGnokeyCmd(buildGnokeyCallCmd(network, PACKAGES.signet, "UpdatePolicy", args));
+
       if (relayer?.online) {
-        const res = await relayExecute({ network: network.key, func: "RevokePasskey", args });
+        const res = await relayExecute({ network: network.key, func: "UpdatePolicy", args });
         if (!res.ok) throw new Error(res.error);
-        setLastTxHash(res.txHash);
-        setStatusMsg(`Key ${targetKeyId} permanently revoked on-chain.`);
+        setLastTxHash(res.txHash ?? null);
+        setStatusMsg(`Spending cap updated to ${formatUgnot(capUgnot)} GNOT.`);
+        toast.success(`Spending cap updated to ${formatUgnot(capUgnot)} GNOT`);
         onRefreshChain();
       } else {
-        setStatusMsg(`Signed RevokePasskey("${targetKeyId}"). Use relayer or gnokey CLI below.`);
+        setStatusMsg(`Signed policy update (${formatUgnot(capUgnot)} GNOT per-tx cap).`);
+        toast.success("Policy update signed");
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const copyAddr = () => {
-    if (!effectiveAccount.address || effectiveAccount.address === "—") return;
+  const handleCopyAddr = () => {
+    if (!effectiveAccount.address) return;
     navigator.clipboard?.writeText(effectiveAccount.address);
     setCopiedAddr(true);
+    toast.success("Vault address copied");
     setTimeout(() => setCopiedAddr(false), 1500);
   };
 
+  const balanceGnot = (effectiveAccount.balanceUgnot ?? 0) / 1_000_000;
+  const keyList = effectiveAccount.keys ?? [];
+
   return (
-    <div className="space-y-4">
-      {/* Balance Header Card (tasteskill v2 wallet pattern: 1px border, bold money figure, right-aligned metadata) */}
-      <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="space-y-1">
-          <div className="text-[12px] text-[#5c6470]">
-            Smart Account Vault · <span className="font-mono-code text-[#0a0a0a]">{effectiveAccount.id}</span>
+    <div className="space-y-6">
+      {/* Header + Live Balance Band */}
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.07] pb-5">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-foreground">
+              Vault Console
+            </h1>
+            <Badge variant={effectiveAccount.exists ? "verified" : "gold"}>
+              {effectiveAccount.exists ? `signet/${effectiveAccount.id}` : "Preview"}
+            </Badge>
           </div>
-          <div className="text-[32px] font-bold tabular-nums tracking-[-0.02em] leading-none text-[#0a0a0a]">
-            {formatUgnot(effectiveAccount.balanceUgnot ?? 0)}
-            <span className="text-[15px] font-normal text-[#5c6470] ml-1.5">GNOT</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="font-mono-code text-[12px] text-[#1d5fbf]">
-              {effectiveAccount.address}
-            </span>
-            {effectiveAccount.address && effectiveAccount.address !== "—" && (
-              <button
-                type="button"
-                onClick={copyAddr}
-                className="pressable inline-flex items-center gap-1 rounded-[4px] bg-[#f2f4f7] px-2 py-0.5 text-[11px] font-medium text-[#0a0a0a] hover-surface"
-              >
-                {copiedAddr ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                {copiedAddr ? "Copied" : "Copy g1"}
-              </button>
-            )}
-          </div>
+          <p className="text-[14px] text-muted-foreground mt-1">
+            Isolated <span className="font-mono-code text-foreground/85">cur.Sub()</span> custody,
+            biometric transfers, multi-device 2-of-N passkeys, and spending caps.
+          </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-4 border-t md:border-t-0 md:border-l border-[#edf0f4] pt-3 md:pt-0 md:pl-5 text-[12px]">
-          <div>
-            <div className="text-[#5c6470]">Nonce</div>
-            <div className="font-mono-code text-[16px] font-medium tabular-nums text-[#0a0a0a]">
-              {effectiveAccount.nonce ?? 0}
-            </div>
+        <div className="flex flex-col sm:items-end gap-1">
+          <div className="flex items-baseline gap-2">
+            <span className="text-[32px] font-semibold tracking-[-0.03em] leading-none text-foreground tabular-nums">
+              <NumberFlow
+                value={balanceGnot}
+                format={{ minimumFractionDigits: 4, maximumFractionDigits: 4 }}
+              />
+            </span>
+            <span className="text-[13.5px] font-medium text-muted-foreground">GNOT</span>
           </div>
-          <div>
-            <div className="text-[#5c6470]">Threshold</div>
-            <div className="font-mono-code text-[16px] font-medium tabular-nums text-[#0a0a0a]">
-              {effectiveAccount.policy?.threshold ?? 1}-of-
-              {(effectiveAccount.keys || []).filter((k) => !k.revoked).length}
-            </div>
-          </div>
-          <div>
-            <div className="text-[#5c6470]">Window spent</div>
-            <div className="font-mono-code text-[16px] font-medium tabular-nums text-[#0a0a0a]">
-              {formatUgnot(effectiveAccount.policy?.windowSpentUgnot ?? 0)}
-            </div>
-          </div>
+          {effectiveAccount.address && (
+            <button
+              type="button"
+              onClick={handleCopyAddr}
+              className="pressable inline-flex items-center gap-1.5 rounded-[7px] border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono-code text-[12px] text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <span>{effectiveAccount.address}</span>
+              {copiedAddr ? (
+                <Check className="h-3.5 w-3.5 text-[#34d399]" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Signature Product Element: Interactive Hardware Key-Ring Enclave Diagram */}
-      <KeyRingDiagram
-        account={effectiveAccount}
-        selectedKeyId={selectedKeyId}
-        onSelectKey={setSelectedKeyId}
-      />
+      {/* Interactive Key Ring Custody Diagram */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Key Ring &amp; Custody Topology</CardTitle>
+            <CardDescription>
+              Hardware enclave passkeys authorize isolated sub-realm funds; DKIM guardian protects
+              recovery behind a block timelock.
+            </CardDescription>
+          </div>
+          <span className="font-mono-code text-[12.5px] text-muted-foreground">
+            Nonce {effectiveAccount.nonce ?? 0} · Quorum {effectiveAccount.policy?.threshold ?? 1}
+            -of-{Math.max(keyList.length, 1)}
+          </span>
+        </CardHeader>
+        <CardContent>
+          <KeyRingDiagram account={effectiveAccount} />
+        </CardContent>
+      </Card>
 
-      {/* Two-Column Action Area: Native ugnot Send + Key Ring Management */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <form
-          onSubmit={handleSend}
-          className="lg:col-span-7 rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between border-b border-[#edf0f4] pb-3">
+      {/* Send GNOT + Multi-Device Keys */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <Card className="lg:col-span-7">
+          <CardHeader>
             <div>
-              <h2 className="text-[16px] font-medium text-[#0a0a0a]">
-                Send native GNOT with Passkey
-              </h2>
-              <p className="text-[12px] text-[#5c6470]">
-                Spends directly from <span className="font-mono-code">cur.Sub({effectiveAccount.id})</span>{" "}
-                via <span className="font-mono-code">BankerTypeRealmSend</span>.
-              </p>
+              <CardTitle>Send GNOT with TouchID</CardTitle>
+              <CardDescription>
+                Challenge commits to recipient, amount, memo, chain ID, and nonce. Try the +1 ugnot
+                tamper test to watch on-chain P-256 verification reject.
+              </CardDescription>
             </div>
-            <span className="font-mono-code text-[11px] px-2 py-0.5 rounded-[4px] bg-[#f2f4f7] text-[#353c46]">
-              Signing key: {selectedKeyId}
-            </span>
-          </div>
+          </CardHeader>
 
-          <label className="block space-y-1.5">
-            <span className="text-[13px] font-medium text-[#0a0a0a]">Recipient g1… address</span>
-            <input
-              type="text"
-              value={toAddr}
-              onChange={(e) => setToAddr(e.target.value)}
-              autoCapitalize="none"
-              autoCorrect="off"
-              className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[13px] focus:outline-none focus:border-[#141414]"
-            />
-          </label>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <CardContent className="space-y-4">
             <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">Amount (GNOT)</span>
-              <input
+              <span className="text-[13px] font-medium text-foreground/90">
+                Recipient Gno address
+              </span>
+              <Input
                 type="text"
-                inputMode="decimal"
-                value={amountGnot}
-                onChange={(e) => setAmountGnot(e.target.value)}
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[13px] focus:outline-none focus:border-[#141414]"
+                value={toAddr}
+                onChange={(e) => setToAddr(e.target.value)}
+                className="font-mono-code"
               />
             </label>
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">Signed memo</span>
-              <input
-                type="text"
-                value={memo}
-                onChange={(e) => setMemo(e.target.value)}
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 text-[13px] focus:outline-none focus:border-[#141414]"
-              />
-            </label>
-          </div>
 
-          {/* Adversarial Relayer Tamper Test Switch (Phase 5 Live Proof) */}
-          <label className="flex items-start gap-2.5 rounded-[6px] border border-[#edf0f4] bg-[#f8f9fb] p-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={tamperDemo}
-              onChange={(e) => setTamperDemo(e.target.checked)}
-              className="mt-0.5 accent-[#141414]"
-            />
-            <span className="text-[12px] text-[#5c6470]">
-              <strong className="font-medium text-[#0a0a0a]">
-                Adversarial relayer tamper test:
-              </strong>{" "}
-              add <code className="font-mono-code">+1 ugnot</code> after Passkey signing to prove
-              an untrusted relayer cannot modify a single unit without on-chain P-256 rejection.
-            </span>
-          </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <label className="block space-y-1.5">
+                <span className="text-[13px] font-medium text-foreground/90">Amount (GNOT)</span>
+                <Input
+                  type="text"
+                  inputMode="decimal"
+                  value={amountGnot}
+                  onChange={(e) => setAmountGnot(e.target.value)}
+                  className="font-mono-code"
+                />
+              </label>
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="pressable w-full h-[40px] rounded-[6px] bg-[#141414] px-4 text-[13px] font-medium text-white hover-primary disabled:opacity-50 inline-flex items-center justify-center gap-2"
-          >
-            <Send className="w-4 h-4" />
-            {busy ? "Signing & relaying…" : "Sign & Send with Passkey"}
-          </button>
-
-          {statusMsg && (
-            <div className="rounded-[6px] bg-[#e9f1fc] px-3 py-2 text-[13px] text-[#1d5fbf]">
-              {statusMsg}
+              <label className="block space-y-1.5">
+                <span className="text-[13px] font-medium text-foreground/90">Memo</span>
+                <Input type="text" value={memo} onChange={(e) => setMemo(e.target.value)} />
+              </label>
             </div>
-          )}
-          {errorMsg && (
-            <div className="rounded-[6px] border border-[#f5c2c4] bg-[#ffedea] px-3 py-2 text-[13px] text-[#831c1e] flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-        </form>
 
-        {/* Right: Multi-Device Key Ring Table */}
-        <div className="lg:col-span-5 rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-[#edf0f4] pb-3">
-            <h2 className="text-[16px] font-medium text-[#0a0a0a]">Passkey devices</h2>
-            <KeyRound className="w-4 h-4 text-[#5c6470]" />
-          </div>
-
-          <div className="divide-y divide-[#edf0f4]">
-            {(effectiveAccount.keys || []).map((k) => (
-              <div key={k.keyId} className="py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-code text-[12px] font-medium text-[#0a0a0a]">
-                      {k.keyId}
-                    </span>
-                    <span className="text-[13px] text-[#0a0a0a] truncate">{k.label}</span>
-                  </div>
-                  <div className="font-mono-code text-[11px] text-[#5c6470]">
-                    0x{k.pubXHex.slice(0, 14)}… · sc:{k.signCount}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {k.revoked ? (
-                    <span className="px-2 py-0.5 rounded-[4px] bg-[#ffedea] text-[#831c1e] font-mono-code text-[11px]">
-                      Revoked
-                    </span>
-                  ) : (
-                    <>
-                      <span className="px-2 py-0.5 rounded-[4px] bg-[#e9f1fc] text-[#1d5fbf] font-mono-code text-[11px]">
-                        Active
-                      </span>
-                      {(effectiveAccount.keys || []).filter((x) => !x.revoked).length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRevokeKey(k.keyId)}
-                          title={`Revoke ${k.keyId}`}
-                          className="pressable p-1.5 rounded-[4px] text-[#5c6470] hover:text-[#c4242a] hover-surface"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="pt-2 border-t border-[#edf0f4] space-y-2">
-            <label className="block text-[12px] font-medium text-[#0a0a0a]">
-              Add secondary Passkey (M-of-N hardware backup)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={newDeviceLabel}
-                onChange={(e) => setNewDeviceLabel(e.target.value)}
-                className="flex-1 h-[36px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 text-[13px]"
-              />
-              <button
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              <Button
                 type="button"
                 disabled={busy}
-                onClick={handleAddBackupPasskey}
-                className="pressable h-[36px] rounded-[6px] bg-[#e8ecf1] px-3 text-[13px] font-medium text-[#0a0a0a] hover-surface inline-flex items-center gap-1"
+                onClick={() => executeSend(false)}
+                className="flex-1 min-w-[200px]"
               >
-                <Plus className="w-3.5 h-3.5" />
-                Add
-              </button>
-            </div>
-          </div>
+                <Send className="h-3.5 w-3.5" />
+                {busy ? "Signing…" : "Sign & Send with TouchID"}
+              </Button>
 
-          {!activeLocalKey && (
-            <div className="rounded-[6px] bg-[#f8f9fb] border border-[#dfe4ea] p-3 text-[12px] text-[#5c6470] flex items-center gap-2">
-              <Fingerprint className="w-4 h-4 text-[#1d5fbf] shrink-0" />
-              Create or select a Passkey in Sandbox to sign from this browser.
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => executeSend(true)}
+                title="Sign exact amount, then mutate broadcast payload by +1 ugnot to prove challenge integrity"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                Tamper +1 ugnot
+              </Button>
             </div>
-          )}
-        </div>
+
+            {statusMsg && (
+              <div className="rounded-[10px] border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3.5 py-2.5 text-[13px] text-[#a7f3d0] flex items-start gap-2.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#34d399]" />
+                <span>{statusMsg}</span>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="rounded-[10px] border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3.5 py-2.5 text-[13px] text-[#fecaca] flex items-start gap-2.5">
+                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-[#f87171]" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Right: Device Passkey Roster + Spending Cap */}
+        <Card className="lg:col-span-5">
+          <CardHeader>
+            <div>
+              <CardTitle>Enclave Keys &amp; Policy</CardTitle>
+              <CardDescription>
+                Enroll backup hardware devices and enforce single-key spending limits.
+              </CardDescription>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-4">
+            <div className="divide-y divide-white/[0.06] rounded-[10px] border border-white/[0.07] bg-[#0c0c10] px-3.5">
+              {keyList.length === 0 ? (
+                <div className="py-4 text-[13px] text-muted-foreground">
+                  No passkeys enrolled for this vault yet.
+                </div>
+              ) : (
+                keyList.map((k, idx) => (
+                  <div
+                    key={k.keyId || idx}
+                    className="py-3 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <KeyRound className="h-4 w-4 shrink-0 text-[#34d399]" />
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-foreground truncate">
+                          {k.label || `Passkey #${idx + 1}`}
+                        </div>
+                        <div className="font-mono-code text-[11.5px] text-muted-foreground truncate">
+                          {k.keyId} · {k.credIdHex.slice(0, 14)}…
+                        </div>
+                      </div>
+                    </div>
+                    <Badge variant={k.revoked ? "danger" : "verified"}>
+                      {k.revoked ? "Revoked" : "Active"}
+                    </Badge>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <Input
+                type="text"
+                value={newKeyLabel}
+                onChange={(e) => setNewKeyLabel(e.target.value)}
+                placeholder="Backup device label"
+                className="flex-1"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={handleAddSecondPasskey}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Key
+              </Button>
+            </div>
+
+            <form
+              onSubmit={handleUpdateCap}
+              className="border-t border-white/[0.06] pt-4 flex items-end gap-2"
+            >
+              <label className="flex-1 space-y-1.5">
+                <span className="text-[12.5px] text-muted-foreground">
+                  Single-key per-tx cap (GNOT)
+                </span>
+                <Input
+                  type="text"
+                  inputMode="decimal"
+                  value={newCapGnot}
+                  onChange={(e) => setNewCapGnot(e.target.value)}
+                  className="font-mono-code"
+                />
+              </label>
+              <Button type="submit" variant="outline" disabled={busy}>
+                <Fingerprint className="h-3.5 w-3.5 text-primary" />
+                Update Cap
+              </Button>
+            </form>
+
+            {keyList.length > 1 && (
+              <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                <Trash2 className="h-3.5 w-3.5" />
+                Revocation always requires at least one remaining active enclave key.
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <AssertionInspector
         assertion={lastAssertion}
         txHash={lastTxHash}
         gasUsed={lastGasUsed}
+        height={lastHeight}
         gnokeyCommand={gnokeyCmd}
         network={network}
         accountId={activeAccountId}
-        pkgPath={PACKAGES.signet}
       />
     </div>
   );

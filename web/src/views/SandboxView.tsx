@@ -1,15 +1,15 @@
 import React, { useState } from "react";
-import { ArrowRight, CheckCircle2, Fingerprint, RefreshCw, ShieldAlert } from "lucide-react";
-import { NetworkConfig, PACKAGES, formatUgnot, gnowebUrl } from "../lib/config";
+import NumberFlow from "@number-flow/react";
+import { toast } from "sonner";
 import {
-  LocalPasskeyRecord,
-  SignedAssertionBundle,
-  buildSignetChallenge,
-  createHardwarePasskey,
-  createSoftwareP256Passkey,
-  isWebAuthnAvailable,
-  signChallengeWithPasskey,
-} from "../lib/webauthn";
+  ArrowRight,
+  CheckCircle2,
+  Fingerprint,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+} from "lucide-react";
+import { NetworkConfig, PACKAGES, formatUgnot, gnowebUrl } from "../lib/config";
 import {
   OnChainAccount,
   ProtocolStats,
@@ -17,16 +17,37 @@ import {
   executeWithAdena,
 } from "../lib/gnoRpc";
 import { RelayerStatus, relayCreateAccount } from "../lib/relayerClient";
+import {
+  LocalPasskeyRecord,
+  SignedAssertionBundle,
+  buildSignetChallenge,
+  createHardwarePasskey,
+  createSoftwareP256Passkey,
+  signChallengeWithPasskey,
+} from "../lib/webauthn";
+import { listSavedAccountIds } from "../lib/storage";
+import { EnclavePhase, SignetVaultCard } from "../components/SignetMark";
 import { AssertionInspector } from "../components/AssertionInspector";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+  SegmentedControl,
+} from "../components/ui/primitives";
 
 interface SandboxViewProps {
   network: NetworkConfig;
   stats: ProtocolStats | null;
   relayer: RelayerStatus | null;
+  chainHeight: number;
   activeAccountId: string;
   account: OnChainAccount | null;
   localKeys: LocalPasskeyRecord[];
-  savedAccountIds: string[];
   adenaAddr: string | null;
   onSelectAccount: (id: string) => void;
   onPasskeyCreated: (rec: LocalPasskeyRecord) => void;
@@ -38,415 +59,446 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
   network,
   stats,
   relayer,
+  chainHeight,
   activeAccountId,
   account,
   localKeys,
-  savedAccountIds,
   adenaAddr,
   onSelectAccount,
   onPasskeyCreated,
   onRefreshChain,
   onNavigateVault,
 }) => {
-  const [newId, setNewId] = useState("demo-" + Math.random().toString(36).slice(2, 6));
+  const [newId, setNewId] = useState(
+    () => `vault-${Math.random().toString(36).slice(2, 6)}`
+  );
   const [label, setLabel] = useState("TouchID / Secure Enclave");
   const [perTxCapGnot, setPerTxCapGnot] = useState("0.5");
-  const [enclaveMode, setEnclaveMode] = useState<"hardware" | "webcrypto">(
-    isWebAuthnAvailable() ? "hardware" : "webcrypto"
-  );
+  const [enclaveMode, setEnclaveMode] = useState<"hardware" | "webcrypto">("hardware");
+  const [lookupInput, setLookupInput] = useState(activeAccountId);
+
   const [busy, setBusy] = useState(false);
+  const [enclavePhase, setEnclavePhase] = useState<EnclavePhase>("idle");
+  const [copiedAddr, setCopiedAddr] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastAssertion, setLastAssertion] = useState<SignedAssertionBundle | null>(null);
-  const [lastTxHash, setLastTxHash] = useState<string | undefined>();
-  const [lastGasUsed, setLastGasUsed] = useState<number | undefined>();
-  const [lastHeight, setLastHeight] = useState<number | undefined>();
-  const [gnokeyCmd, setGnokeyCmd] = useState<string | undefined>();
-  const [lookupInput, setLookupInput] = useState(activeAccountId);
+  const [lastTxHash, setLastTxHash] = useState<string | null>(null);
+  const [lastGasUsed, setLastGasUsed] = useState<number | null>(null);
+  const [lastHeight, setLastHeight] = useState<number | null>(null);
+  const [gnokeyCmd, setGnokeyCmd] = useState<string | null>(null);
+
+  const savedAccountIds = listSavedAccountIds(network.key);
+
+  const handleCopyAddress = () => {
+    if (!account?.address) return;
+    navigator.clipboard?.writeText(account.address);
+    setCopiedAddr(true);
+    toast.success("Vault address copied");
+    setTimeout(() => setCopiedAddr(false), 1500);
+  };
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    setLastTxHash(undefined);
-    const cleanId = newId.trim().toLowerCase();
-    if (!/^[a-z0-9]([a-z0-9_-]{0,30}[a-z0-9])?$/.test(cleanId)) {
-      setErrorMsg("Account ID must be 1–32 lowercase letters/digits (hyphens/underscores inside).");
+    setLastTxHash(null);
+    setLastGasUsed(null);
+    setLastHeight(null);
+
+    const cleanId = newId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (cleanId.length < 3 || cleanId.length > 32) {
+      setErrorMsg("Account ID must be 3–32 characters (a-z, 0-9, -, _).");
       return;
     }
 
+    const capUgnot = Math.max(0, Math.round(Number(perTxCapGnot || "0") * 1_000_000));
+    const windowCapUgnot = capUgnot * 5;
     setBusy(true);
+    setEnclavePhase("signing");
+
     try {
-      setStatusMsg(
-        enclaveMode === "hardware"
-          ? "Waiting for TouchID / FaceID / Windows Hello prompt…"
-          : "Generating P-256 keypair inside WebCrypto enclave…"
-      );
-      const rec =
-        enclaveMode === "hardware"
-          ? await createHardwarePasskey(cleanId, label)
-          : await createSoftwareP256Passkey(cleanId, label);
+      let key: LocalPasskeyRecord;
+      if (enclaveMode === "hardware") {
+        try {
+          key = await createHardwarePasskey(cleanId, label.trim() || "Passkey");
+        } catch (hwErr) {
+          const msg = hwErr instanceof Error ? hwErr.message : String(hwErr);
+          if (msg.toLowerCase().includes("notallowed") || msg.toLowerCase().includes("cancel")) {
+            throw new Error(
+              "Passkey prompt was cancelled. Try again or switch to WebCrypto P-256 mode."
+            );
+          }
+          key = await createSoftwareP256Passkey(cleanId, `${label.trim() || "Passkey"} (WebCrypto)`);
+        }
+      } else {
+        key = await createSoftwareP256Passkey(cleanId, `${label.trim() || "Passkey"} (WebCrypto)`);
+      }
 
-      onPasskeyCreated(rec);
-      onSelectAccount(cleanId);
+      onPasskeyCreated(key);
+      setLookupInput(cleanId);
 
-      const capUgnot = Math.max(0, Math.round(Number(perTxCapGnot || "0") * 1_000_000));
-      const callArgs = [
-        cleanId,
-        rec.credIdHex,
-        rec.pubXHex,
-        rec.pubYHex,
-        rec.rpIdHashHex,
-        rec.origin,
-        rec.label,
-        "true",
-        String(capUgnot),
-        String(capUgnot * 4),
-        "true",
-      ];
-      const cli = buildGnokeyCallCmd(network, PACKAGES.signet, "CreateAccount", callArgs);
-      setGnokeyCmd(cli);
-
-      // Perform an immediate test challenge signature so judges see live WebAuthn P-256 telemetry
-      setStatusMsg("Passkey created! Signing live SIGNET_V1 domain challenge…");
-      const chal = await buildSignetChallenge({
+      // Immediate proof-of-possession P-256 assertion for the live inspector
+      const demoChallenge = await buildSignetChallenge({
         chainId: network.chainId,
         accountId: cleanId,
         nonce: 0,
         actionType: "VERIFY_ENCLAVE",
         target: cleanId,
         amountUgnot: 0,
-        payload: "Signet hardware enclave attestation",
+        payload: `register:${key.credIdHex.slice(0, 16)}`,
         maxRelayerFee: 0,
-        deadlineHeight: (stats?.chainHeight || 0) + 500,
+        deadlineHeight: chainHeight > 0 ? chainHeight + 200 : 9_999_999,
       });
-      const signed = await signChallengeWithPasskey(rec, chal, 1);
-      setLastAssertion(signed);
+      const assertion = await signChallengeWithPasskey(key, demoChallenge, 1);
+      setLastAssertion(assertion);
+      setEnclavePhase("verified");
 
-      // Broadcast CreateAccount via Gasless Relayer or Adena if available
+      const args = [
+        cleanId,
+        key.credIdHex,
+        key.pubXHex,
+        key.pubYHex,
+        key.rpIdHashHex,
+        key.origin,
+        key.label,
+        "true",
+        String(capUgnot),
+        String(windowCapUgnot),
+        "true",
+      ];
+      setGnokeyCmd(buildGnokeyCallCmd(network, PACKAGES.signet, "CreateAccount", args));
+
       if (relayer?.online) {
-        setStatusMsg(`Broadcasting CreateAccount("${cleanId}") via untrusted gasless relayer…`);
         const res = await relayCreateAccount({
           network: network.key,
           accountId: cleanId,
-          credIdHex: rec.credIdHex,
-          pubXHex: rec.pubXHex,
-          pubYHex: rec.pubYHex,
-          rpIdHashHex: rec.rpIdHashHex,
-          origin: rec.origin,
-          label: rec.label,
+          credIdHex: key.credIdHex,
+          pubXHex: key.pubXHex,
+          pubYHex: key.pubYHex,
+          rpIdHashHex: key.rpIdHashHex,
+          origin: key.origin,
+          label: key.label,
           requireUV: true,
           perTxCapUgnot: capUgnot,
-          windowCapUgnot: capUgnot * 4,
+          windowCapUgnot,
           claimGrant: true,
         });
-        if (!res.ok) throw new Error(res.error || "Relayer rejected CreateAccount");
-        setLastTxHash(res.txHash);
-        setLastGasUsed(res.gasUsed);
-        setLastHeight(res.height);
-        setStatusMsg(`Passkey Smart Account "${cleanId}" is live on ${network.chainId}!`);
+        if (!res.ok) throw new Error(res.error);
+        setLastTxHash(res.txHash ?? null);
+        setLastGasUsed(res.gasUsed ?? null);
+        setLastHeight(res.height ?? null);
+        setStatusMsg(
+          `Vault "${cleanId}" created gaslessly on ${network.label}. Isolated cur.Sub() address is live.`
+        );
+        toast.success(`Vault "${cleanId}" created on ${network.label}`);
         onRefreshChain();
       } else if (adenaAddr) {
-        setStatusMsg(`Submitting CreateAccount("${cleanId}") directly via Adena…`);
-        const hash = await executeWithAdena(adenaAddr, PACKAGES.signet, "CreateAccount", callArgs);
+        const hash = await executeWithAdena(adenaAddr, PACKAGES.signet, "CreateAccount", args);
         setLastTxHash(hash);
-        setStatusMsg(`Submitted CreateAccount("${cleanId}") via Adena!`);
+        setStatusMsg(`Vault "${cleanId}" submitted via Adena (${hash.slice(0, 14)}…).`);
+        toast.success(`Vault "${cleanId}" broadcast via Adena`);
         onRefreshChain();
       } else {
         setStatusMsg(
-          `Passkey "${cleanId}" registered locally and signed a valid low-S P-256 assertion. Relayer is offline in local dev; copy the gnokey command below or deploy to Vercel with RELAYER_MNEMONIC to broadcast gaslessly.`
+          `Passkey "${cleanId}" registered in enclave with a canonical low-S P-256 signature. Deploy with RELAYER_MNEMONIC for gasless broadcast or use the gnokey command below.`
         );
+        toast.success(`Enclave key & low-S P-256 proof ready for "${cleanId}"`);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-      setStatusMsg(null);
+      setEnclavePhase("rejected");
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="space-y-4">
-      {/* Title Row */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[24px] font-medium tracking-[-0.02em] text-[#0a0a0a]">
-            Seedless Passkey Smart Accounts
-          </h1>
-          <p className="text-[14px] text-[#5c6470] mt-0.5">
-            Create an isolated <code className="font-mono-code text-[#0a0a0a]">cur.Sub()</code>{" "}
-            <code className="font-mono-code text-[#0a0a0a]">g1…</code> vault with TouchID or FaceID
-            and verify NIST P-256 directly on {network.label}. Zero Adena, zero seed phrase.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onRefreshChain}
-            className="pressable inline-flex items-center gap-1.5 rounded-[6px] border border-[#cdd4dd] bg-white px-3 h-[36px] text-[13px] font-medium text-[#0a0a0a] hover-surface"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-[#5c6470]" />
-            Sync chain
-          </button>
-          {account?.exists && (
-            <button
-              type="button"
-              onClick={onNavigateVault}
-              className="pressable inline-flex items-center gap-1.5 rounded-[6px] bg-[#141414] px-3.5 h-[36px] text-[13px] font-medium text-white hover-primary"
-            >
-              Open Vault
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Live Chain Telemetry Strip (Achromatic Ledger KPIs: pure type, zero icons in circles) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-4">
-          <div className="text-[13px] text-[#5c6470]">On-chain vaults</div>
-          <div className="mt-1 text-[28px] font-medium tabular-nums leading-tight text-[#0a0a0a]">
-            {stats ? stats.accounts : "—"}
-          </div>
-          <div className="mt-1 text-[13px] text-[#5c6470]">
-            Isolated <span className="font-mono-code">cur.Sub()</span> addresses
-          </div>
-        </div>
-
-        <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-4">
-          <div className="text-[13px] text-[#5c6470]">Verified P-256 assertions</div>
-          <div className="mt-1 text-[28px] font-medium tabular-nums leading-tight text-[#1d5fbf]">
-            {stats ? stats.verifiedTxs : "—"}
-          </div>
-          <div className="mt-1 text-[13px] text-[#5c6470]">441M gas · 4-Slice Comb</div>
-        </div>
-
-        <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-4">
-          <div className="text-[13px] text-[#5c6470]">Sponsor pool balance</div>
-          <div className="mt-1 text-[28px] font-bold tabular-nums leading-tight text-[#0a0a0a]">
-            {stats ? formatUgnot(stats.sponsorPoolUgnot) : "—"}
-            <span className="text-[13px] font-normal text-[#5c6470] ml-1">GNOT</span>
-          </div>
-          <div className="mt-1 text-[13px] text-[#5c6470]">
-            {stats ? `${formatUgnot(stats.sponsorGrantUgnot)} GNOT / new vault` : "Capped grant"}
-          </div>
-        </div>
-
-        <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-4">
-          <div className="text-[13px] text-[#5c6470]">Gasless relayer</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[28px] font-medium tabular-nums leading-tight text-[#0a0a0a]">
-              {relayer?.online ? formatUgnot(relayer.remainingDailyBudgetUgnot) : "Offline"}
-            </span>
-            {relayer?.online && <span className="text-[13px] text-[#5c6470]">GNOT left</span>}
-          </div>
-          <div className="mt-1 text-[13px] text-[#5c6470] truncate">
-            {relayer?.online
-              ? `Zero custody · ${relayer.relayerAddress.slice(0, 12)}…`
-              : "Adena / gnokey ready"}
-          </div>
-        </div>
-      </div>
-
-      {/* Main Two-Column Workbench: 10-Second Passkey Creator + Existing Account Switcher */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <form
-          onSubmit={handleCreateAccount}
-          className="lg:col-span-7 rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#edf0f4] pb-3">
-            <div>
-              <h2 className="text-[16px] font-medium text-[#0a0a0a]">
-                10-Second Live Passkey Sandbox
-              </h2>
-              <p className="text-[13px] text-[#5c6470]">
-                Generates a NIST P-256 key in your hardware enclave and derives a native Gno address.
-              </p>
-            </div>
-            <div className="inline-flex rounded-[6px] border border-[#dfe4ea] bg-[#f2f4f7] p-0.5 text-[13px]">
-              <button
-                type="button"
-                onClick={() => setEnclaveMode("hardware")}
-                className={`pressable px-2.5 py-1 rounded-[4px] font-medium ${
-                  enclaveMode === "hardware"
-                    ? "bg-white text-[#0a0a0a] border border-[#dfe4ea]"
-                    : "text-[#5c6470]"
-                }`}
-              >
-                Hardware TouchID
-              </button>
-              <button
-                type="button"
-                onClick={() => setEnclaveMode("webcrypto")}
-                className={`pressable px-2.5 py-1 rounded-[4px] font-medium ${
-                  enclaveMode === "webcrypto"
-                    ? "bg-white text-[#0a0a0a] border border-[#dfe4ea]"
-                    : "text-[#5c6470]"
-                }`}
-              >
-                WebCrypto P-256
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">Account ID (sub-realm)</span>
-              <input
-                type="text"
-                value={newId}
-                onChange={(e) => setNewId(e.target.value)}
-                autoCapitalize="none"
-                autoCorrect="off"
-                placeholder="alice-vault"
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[13px] text-[#0a0a0a] focus:outline-none focus:border-[#141414]"
-              />
-            </label>
-
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">Device label</span>
-              <input
-                type="text"
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="iPhone FaceID"
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 text-[13px] text-[#0a0a0a] focus:outline-none focus:border-[#141414]"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">
-                Single-key per-tx spending cap (GNOT)
-              </span>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={perTxCapGnot}
-                onChange={(e) => setPerTxCapGnot(e.target.value)}
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[13px] text-[#0a0a0a] focus:outline-none focus:border-[#141414]"
-              />
-            </label>
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="pressable w-full h-[38px] rounded-[6px] bg-[#141414] px-4 text-[13px] font-medium text-white hover-primary disabled:opacity-50 inline-flex items-center justify-center gap-2"
-            >
-              <Fingerprint className="w-4 h-4" />
-              {busy
-                ? "Verifying enclave…"
-                : enclaveMode === "hardware"
-                  ? "Create Vault with TouchID"
-                  : "Create Vault (WebCrypto P-256)"}
-            </button>
-          </div>
-
-          {statusMsg && (
-            <div className="rounded-[6px] border border-[#dfe4ea] bg-[#e9f1fc] px-3 py-2.5 text-[13px] text-[#1d5fbf] flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{statusMsg}</span>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div className="rounded-[6px] border border-[#f5c2c4] bg-[#ffedea] px-3 py-2.5 text-[13px] text-[#831c1e] flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-        </form>
-
-        {/* Right: Inspect Any On-Chain Account + Local Passkey Roster */}
-        <div className="lg:col-span-5 rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4">
-          <div className="border-b border-[#edf0f4] pb-3">
-            <h2 className="text-[16px] font-medium text-[#0a0a0a]">Load existing Smart Account</h2>
-            <p className="text-[13px] text-[#5c6470]">
-              Query any <span className="font-mono-code">r/signet</span> account straight from{" "}
-              {network.rpcUrl.replace("https://", "")}.
+    <div className="space-y-7">
+      {/* Asymmetric Hero Stage: Product Conviction (Left) + Signature Hardware Vault Card (Right) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+        <div className="lg:col-span-7 space-y-5">
+          <div className="space-y-3">
+            <h1 className="text-[24px] sm:text-[32px] font-semibold tracking-[-0.025em] leading-[1.12] text-foreground">
+              Sign Gno with TouchID.
+              <br />
+              <span className="text-muted-foreground">Recover with Gmail.</span>
+            </h1>
+            <p className="text-[15px] leading-[1.6] text-muted-foreground max-w-[58ch]">
+              Seedless smart accounts verified natively in pure Gno{" "}
+              <span className="font-mono-code text-foreground/90">v1.8.1</span>. Every vault owns
+              an isolated <span className="font-mono-code text-foreground/90">cur.Sub()</span>{" "}
+              address, enforces NIST P-256 hardware enclaves, and recovers via on-chain DKIM
+              RSA-2048 proofs.
             </p>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (lookupInput.trim()) onSelectAccount(lookupInput.trim().toLowerCase());
-            }}
-            className="flex gap-2"
-          >
-            <input
-              type="text"
-              value={lookupInput}
-              onChange={(e) => setLookupInput(e.target.value)}
-              autoCapitalize="none"
-              autoCorrect="off"
-              placeholder="Account ID (e.g. alice)"
-              className="flex-1 h-[36px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[13px] focus:outline-none focus:border-[#141414]"
-            />
-            <button
-              type="submit"
-              className="pressable h-[36px] rounded-[6px] bg-[#e8ecf1] px-3.5 text-[13px] font-medium text-[#0a0a0a] hover-surface"
-            >
-              Inspect
-            </button>
-          </form>
-
-          {savedAccountIds.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[12px] text-[#5c6470]">Passkeys saved on this device</div>
-              <div className="flex flex-wrap gap-1.5">
-                {savedAccountIds.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      setLookupInput(id);
-                      onSelectAccount(id);
-                    }}
-                    className={`pressable px-2.5 py-1 rounded-[6px] border font-mono-code text-[12px] ${
-                      activeAccountId === id
-                        ? "border-[#1d5fbf] bg-[#e9f1fc] text-[#1d5fbf] font-medium"
-                        : "border-[#dfe4ea] bg-[#f8f9fb] text-[#0a0a0a] hover-surface"
-                    }`}
-                  >
-                    {id}
-                  </button>
-                ))}
+          {/* Crisp Inline Protocol Telemetry Bar (2x2 on phone, inline on desktop) */}
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-x-6 gap-y-3 border-y border-[#1e1e26] py-3.5 text-[13px]">
+            <div>
+              <span className="text-muted-foreground">Vaults</span>
+              <div className="font-mono-code text-[16px] font-semibold text-foreground tabular-nums mt-0.5">
+                {stats ? <NumberFlow value={stats.accounts} /> : "—"}
               </div>
             </div>
-          )}
-
-          <div className="pt-2 border-t border-[#edf0f4] space-y-2.5 text-[13px]">
-            <div className="flex justify-between">
-              <span className="text-[#5c6470]">Live realm</span>
-              <a
-                href={gnowebUrl(network, PACKAGES.signet)}
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono-code text-[#1d5fbf] hover:underline"
-              >
-                r/g1dz8e…n02y/signet
-              </a>
+            <div className="hidden sm:block h-7 w-[1px] bg-[#1e1e26]" />
+            <div>
+              <span className="text-muted-foreground">Verified P-256</span>
+              <div className="font-mono-code text-[16px] font-semibold text-[#34d399] tabular-nums mt-0.5">
+                {stats ? <NumberFlow value={stats.verifiedTxs} /> : "—"}
+              </div>
             </div>
-            <div className="flex justify-between">
-              <span className="text-[#5c6470]">On-chain verifier</span>
-              <span className="font-mono-code text-[#0a0a0a]">p/p256 · Comb4</span>
+            <div className="hidden sm:block h-7 w-[1px] bg-[#1e1e26]" />
+            <div>
+              <span className="text-muted-foreground">Sponsor Pool</span>
+              <div className="font-mono-code text-[16px] font-semibold text-foreground tabular-nums mt-0.5">
+                {stats ? `${formatUgnot(stats.sponsorPoolUgnot)} GNOT` : "—"}
+              </div>
             </div>
-            <div className="flex justify-between">
-              <span className="text-[#5c6470]">Local enclave keys for active vault</span>
-              <span className="font-mono-code text-[#0a0a0a]">{localKeys.length}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#5c6470]">Active vault on-chain status</span>
-              <span className="font-mono-code text-[#0a0a0a]">
-                {account?.exists ? `Live · nonce ${account.nonce}` : activeAccountId ? "Not broadcast yet" : "—"}
-              </span>
+            <div className="hidden sm:block h-7 w-[1px] bg-[#1e1e26]" />
+            <div>
+              <span className="text-muted-foreground">Comb4 Verifier</span>
+              <div className="font-mono-code text-[16px] font-semibold text-primary tabular-nums mt-0.5">
+                441M gas
+              </div>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                onRefreshChain();
+                toast.message(`Synced ${network.label}`);
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5 text-muted-foreground" />
+              Sync {network.label}
+            </Button>
+            {account?.exists && (
+              <Button type="button" size="sm" onClick={onNavigateVault}>
+                Open Vault Console
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            )}
+            <Badge variant={relayer?.online ? "verified" : "neutral"}>
+              {relayer?.online
+                ? `Gasless Relayer · ${formatUgnot(relayer.remainingDailyBudgetUgnot)} GNOT left`
+                : "Relayer Offline · Adena / gnokey Escape Hatch"}
+            </Badge>
+          </div>
         </div>
-      </div>
+
+        {/* Right: Signature Interactive Machined Vault Card */}
+        <div className="lg:col-span-5">
+          <SignetVaultCard
+            accountId={activeAccountId || newId}
+            account={account}
+            localKeyCount={localKeys.length}
+            chainLabel={network.label}
+            chainHeight={chainHeight}
+            phase={enclavePhase}
+            onCopyAddress={handleCopyAddress}
+            copied={copiedAddr}
+          />
+        </div>
+      </section>
+
+      {/* Main Two-Column Workbench: 10-Second Enclave Creator + Account Inspector */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <Card className="lg:col-span-7">
+          <CardHeader>
+            <div>
+              <CardTitle>Create a Passkey Smart Account</CardTitle>
+              <CardDescription>
+                Mint a NIST P-256 key inside your device enclave and derive an isolated Gno vault.
+              </CardDescription>
+            </div>
+            <SegmentedControl
+              layoutGroupId="enclave-mode"
+              value={enclaveMode}
+              onChange={setEnclaveMode}
+              options={[
+                { value: "hardware", label: "TouchID / FaceID" },
+                { value: "webcrypto", label: "WebCrypto P-256" },
+              ]}
+            />
+          </CardHeader>
+
+          <CardContent>
+            <form onSubmit={handleCreateAccount} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-medium text-foreground/90">
+                    Vault ID (sub-realm)
+                  </span>
+                  <Input
+                    type="text"
+                    value={newId}
+                    onChange={(e) => setNewId(e.target.value)}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    placeholder="alice-vault"
+                    className="font-mono-code"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-medium text-foreground/90">Device label</span>
+                  <Input
+                    type="text"
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    placeholder="MacBook TouchID"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-medium text-foreground/90">
+                    Single-key per-tx cap (GNOT)
+                  </span>
+                  <Input
+                    type="text"
+                    inputMode="decimal"
+                    value={perTxCapGnot}
+                    onChange={(e) => setPerTxCapGnot(e.target.value)}
+                    className="font-mono-code"
+                  />
+                </label>
+
+                <Button type="submit" disabled={busy} className="w-full">
+                  <Fingerprint className="h-4 w-4" />
+                  {busy
+                    ? "Waiting for enclave…"
+                    : enclaveMode === "hardware"
+                      ? "Create Vault with TouchID"
+                      : "Create Vault (WebCrypto)"}
+                </Button>
+              </div>
+
+              {statusMsg && (
+                <div className="rounded-[10px] border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3.5 py-2.5 text-[13px] text-[#a7f3d0] flex items-start gap-2.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#34d399]" />
+                  <span>{statusMsg}</span>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div className="rounded-[10px] border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3.5 py-2.5 text-[13px] text-[#fecaca] flex items-start gap-2.5">
+                  <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-[#f87171]" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+            </form>
+          </CardContent>
+        </Card>
+
+        {/* Right: Inspect Any On-Chain Account + Device Passkeys */}
+        <Card className="lg:col-span-5 flex flex-col justify-between">
+          <div>
+            <CardHeader>
+              <div>
+                <CardTitle>Inspect Existing Vault</CardTitle>
+                <CardDescription>
+                  Query live <span className="font-mono-code text-foreground/85">r/signet</span>{" "}
+                  state from {network.rpcUrl.replace("https://", "")}.
+                </CardDescription>
+              </div>
+            </CardHeader>
+
+            <CardContent className="space-y-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (lookupInput.trim()) {
+                    const clean = lookupInput.trim().toLowerCase();
+                    onSelectAccount(clean);
+                    toast.message(`Inspecting vault "${clean}"`);
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <Input
+                  type="text"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  placeholder="Account ID (e.g. alice)"
+                  className="font-mono-code flex-1"
+                />
+                <Button type="submit" variant="secondary">
+                  <Search className="h-3.5 w-3.5" />
+                  Load
+                </Button>
+              </form>
+
+              {savedAccountIds.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[12.5px] text-muted-foreground">Saved on this device</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {savedAccountIds.map((id) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setLookupInput(id);
+                          onSelectAccount(id);
+                        }}
+                        className={`pressable rounded-[7px] border px-2.5 py-1 font-mono-code text-[12px] cursor-pointer ${
+                          activeAccountId === id
+                            ? "border-primary/45 bg-primary/14 text-primary font-medium"
+                            : "border-white/10 bg-white/[0.03] text-foreground/85 hover-surface"
+                        }`}
+                      >
+                        {id}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="border-t border-white/[0.06] pt-3.5 space-y-2.5 text-[13px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Live realm</span>
+                  <a
+                    href={gnowebUrl(network, PACKAGES.signet)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-mono-code text-primary hover:underline"
+                  >
+                    r/g1dz8e…n02y/signet
+                  </a>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">DKIM providers seeded</span>
+                  <span className="font-mono-code text-foreground/90">Proton · Fastmail · Outlook</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Device enclave keys</span>
+                  <span className="font-mono-code text-foreground/90">{localKeys.length}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Vault chain status</span>
+                  <span className="font-mono-code text-foreground/90">
+                    {account?.exists
+                      ? `Live · nonce ${account.nonce ?? 0}`
+                      : activeAccountId
+                        ? "Local only"
+                        : "Idle"}
+                  </span>
+                </div>
+              </div>
+            </CardContent>
+          </div>
+        </Card>
+      </section>
 
       {/* Live WebAuthn P-256 Assertion Inspector */}
       <AssertionInspector
@@ -457,7 +509,6 @@ export const SandboxView: React.FC<SandboxViewProps> = ({
         gnokeyCommand={gnokeyCmd}
         network={network}
         accountId={activeAccountId}
-        pkgPath={PACKAGES.signet}
       />
     </div>
   );

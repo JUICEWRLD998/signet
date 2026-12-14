@@ -1,17 +1,19 @@
 import React, { useState } from "react";
-import { Check, Copy, ExternalLink, Terminal } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { toast } from "sonner";
+import { Check, Copy, ExternalLink, ShieldCheck, Terminal } from "lucide-react";
 import { SignedAssertionBundle } from "../lib/webauthn";
-import { NetworkConfig, gnowebUrl } from "../lib/config";
+import { NetworkConfig, PACKAGES, gnowebUrl } from "../lib/config";
+import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/primitives";
 
 interface AssertionInspectorProps {
   assertion: SignedAssertionBundle | null;
-  txHash?: string;
-  gasUsed?: number;
-  height?: number;
-  gnokeyCommand?: string;
+  txHash?: string | null;
+  gasUsed?: number | null;
+  height?: number | null;
+  gnokeyCommand?: string | null;
   network: NetworkConfig;
   accountId?: string;
-  pkgPath: string;
 }
 
 export const AssertionInspector: React.FC<AssertionInspectorProps> = ({
@@ -22,184 +24,211 @@ export const AssertionInspector: React.FC<AssertionInspectorProps> = ({
   gnokeyCommand,
   network,
   accountId,
-  pkgPath,
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [showCli, setShowCli] = useState(false);
 
   const copy = (label: string, val: string) => {
     navigator.clipboard?.writeText(val);
     setCopiedField(label);
-    setTimeout(() => setCopiedField(null), 1600);
+    toast.success(`Copied ${label} to clipboard`);
+    setTimeout(() => setCopiedField(null), 1500);
   };
 
   if (!assertion && !txHash && !gnokeyCommand) {
     return (
-      <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-5">
-        <div className="flex items-center justify-between border-b border-[#edf0f4] pb-3 mb-3">
-          <h3 className="text-[14px] font-medium text-[#0a0a0a]">
-            Live WebAuthn P-256 assertion inspector
-          </h3>
-          <span className="font-mono-code text-[12px] text-[#5c6470]">Idle</span>
-        </div>
-        <p className="text-[13px] text-[#5c6470]">
-          Sign any action with TouchID, FaceID, Windows Hello, or WebCrypto P-256 to inspect the
-          exact <code className="font-mono-code text-[#0a0a0a]">authenticatorData</code> flags,
-          canonical low-S ASN.1 DER signature, domain-separated challenge, and on-chain receipt.
-        </p>
-      </div>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Cryptographic Assertion Inspector</CardTitle>
+            <CardDescription>
+              Sign any vault action with TouchID, FaceID, or WebCrypto P-256 to inspect{" "}
+              <span className="font-mono-code text-foreground/85">authenticatorData</span> flags,
+              canonical low-S ASN.1 DER bytes, and live on-chain receipts.
+            </CardDescription>
+          </div>
+          <Badge variant="neutral">Standby</Badge>
+        </CardHeader>
+      </Card>
     );
   }
 
   return (
-    <div className="rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#edf0f4] pb-3">
-        <div>
-          <h3 className="text-[14px] font-medium text-[#0a0a0a]">
-            Live WebAuthn P-256 assertion inspector
-          </h3>
-          <p className="text-[12px] text-[#5c6470]">
-            Verified by <span className="font-mono-code">p/webauthn</span> &amp;{" "}
-            <span className="font-mono-code">p/p256.VerifyCombLowS</span>
-          </p>
-        </div>
-
-        {assertion && (
-          <div className="flex items-center gap-1.5 font-mono-code text-[11px]">
-            <span className="px-2 py-0.5 rounded-[4px] bg-[#e9f1fc] text-[#1d5fbf] font-medium">
-              UP={assertion.flags.up ? "1" : "0"}
-            </span>
-            <span className="px-2 py-0.5 rounded-[4px] bg-[#e9f1fc] text-[#1d5fbf] font-medium">
-              UV={assertion.flags.uv ? "1" : "0"}
-            </span>
-            <span className="px-2 py-0.5 rounded-[4px] bg-[#e8ecf1] text-[#353c46]">
-              signCount={assertion.signCount}
-            </span>
-            <span className="px-2 py-0.5 rounded-[4px] bg-[#dcfae5] text-[#04250e]">
-              {assertion.wasHighSNormalized ? "low-S normalized" : "low-S canonical"}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {txHash && (
-        <div className="rounded-[6px] border border-[#dfe4ea] bg-[#f8f9fb] p-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5 min-w-0">
-            <div className="text-[12px] text-[#5c6470]">
-              On-chain receipt ({network.chainId}
-              {height ? ` · block ${height.toLocaleString()}` : ""}
-              {gasUsed ? ` · ${(gasUsed / 1e6).toFixed(1)}M gas` : ""})
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={txHash || assertion?.sigHex || "receipt"}
+        initial={{ opacity: 0, transform: "translateY(8px)" }}
+        animate={{ opacity: 1, transform: "translateY(0px)" }}
+        transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
+      >
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Cryptographic Assertion Inspector</CardTitle>
+              <CardDescription>
+                Verified by <span className="font-mono-code text-foreground/85">p/webauthn</span>{" "}
+                &amp; <span className="font-mono-code text-foreground/85">p/p256.VerifyCombLowS</span>
+              </CardDescription>
             </div>
-            <div className="font-mono-code text-[12px] text-[#0a0a0a] truncate">{txHash}</div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {accountId && (
-              <a
-                href={gnowebUrl(network, pkgPath, `account/${accountId}`)}
-                target="_blank"
-                rel="noreferrer"
-                className="pressable inline-flex items-center gap-1.5 rounded-[6px] border border-[#cdd4dd] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#0a0a0a] hover-surface"
-              >
-                gnoweb SVG
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+            <div className="flex items-center gap-2">
+              {assertion && (
+                <Badge variant="verified">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {assertion.wasHighSNormalized ? "Low-S Normalized" : "Canonical Low-S"}
+                </Badge>
+              )}
+              {txHash && (
+                <a
+                  href={gnowebUrl(
+                    network,
+                    PACKAGES.signet,
+                    accountId ? `account/${accountId}` : ""
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[12px] font-medium text-foreground hover:text-primary transition-colors"
+                >
+                  Open gnoweb <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-4">
+            {txHash && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-[10px] border border-[#34d399]/20 bg-[#34d399]/[0.06] p-3.5 text-[13px]">
+                <div className="min-w-0">
+                  <div className="text-[12px] text-muted-foreground">Broadcast TX Hash</div>
+                  <div className="font-mono-code text-foreground truncate mt-0.5">{txHash}</div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-muted-foreground">Block Height</div>
+                  <div className="font-mono-code text-foreground mt-0.5">
+                    {height ? `#${height.toLocaleString()}` : "Committed"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12px] text-muted-foreground">GnoVM Gas Used</div>
+                  <div className="font-mono-code text-[#34d399] font-medium mt-0.5">
+                    {gasUsed ? `${(gasUsed / 1_000_000).toFixed(2)}M gas` : "Verified"}
+                  </div>
+                </div>
+              </div>
             )}
-            <a
-              href={`${network.gnoscanBase}/transactions/details?txhash=${encodeURIComponent(txHash)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="pressable inline-flex items-center gap-1.5 rounded-[6px] bg-[#141414] px-2.5 py-1.5 text-[12px] font-medium text-white hover-primary"
-            >
-              GnoScan
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
-        </div>
-      )}
 
-      {assertion && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[#5c6470]">
-              <span>SIGNET_V1 challenge (SHA-256)</span>
-              <button
-                type="button"
-                onClick={() => copy("chal", assertion.challengeHex)}
-                className="inline-flex items-center gap-1 text-[#0a0a0a] hover:underline"
-              >
-                {copiedField === "chal" ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                Copy
-              </button>
-            </div>
-            <div className="font-mono-code break-all rounded-[6px] border border-[#edf0f4] bg-[#f8f9fb] p-2 text-[11px] text-[#0a0a0a]">
-              {assertion.challengeHex}
-            </div>
-          </div>
+            {assertion && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px]">
+                <div className="enclave-inset rounded-[10px] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground font-medium">authenticatorData Flags</span>
+                    <span className="font-mono-code text-foreground">
+                      0x{assertion.flags.raw.toString(16).padStart(2, "0")} · signCount{" "}
+                      {assertion.signCount}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <span
+                      className={`rounded-[6px] px-2 py-0.5 font-mono-code text-[11.5px] ${
+                        assertion.flags.up
+                          ? "bg-[#34d399]/14 text-[#6ee7b7]"
+                          : "bg-white/[0.05] text-muted-foreground"
+                      }`}
+                    >
+                      UP={assertion.flags.up ? "1" : "0"}
+                    </span>
+                    <span
+                      className={`rounded-[6px] px-2 py-0.5 font-mono-code text-[11.5px] ${
+                        assertion.flags.uv
+                          ? "bg-[#34d399]/14 text-[#6ee7b7]"
+                          : "bg-white/[0.05] text-muted-foreground"
+                      }`}
+                    >
+                      UV={assertion.flags.uv ? "1" : "0"}
+                    </span>
+                    <span className="rounded-[6px] bg-white/[0.05] px-2 py-0.5 font-mono-code text-[11.5px] text-muted-foreground">
+                      BE={assertion.flags.be ? "1" : "0"}
+                    </span>
+                  </div>
+                  <div className="font-mono-code text-[11.5px] text-muted-foreground break-all">
+                    rpIdHash: {assertion.authDataHex.slice(0, 64)}
+                  </div>
+                </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[#5c6470]">
-              <span>authenticatorData (37+ bytes)</span>
-              <button
-                type="button"
-                onClick={() => copy("ad", assertion.authDataHex)}
-                className="inline-flex items-center gap-1 text-[#0a0a0a] hover:underline"
-              >
-                {copiedField === "ad" ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                Copy
-              </button>
-            </div>
-            <div className="font-mono-code break-all rounded-[6px] border border-[#edf0f4] bg-[#f8f9fb] p-2 text-[11px] text-[#0a0a0a]">
-              {assertion.authDataHex}
-            </div>
-          </div>
+                <div className="enclave-inset rounded-[10px] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground font-medium">
+                      Canonical Low-S ASN.1 DER
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copy("DER signature", assertion.sigHex)}
+                      className="pressable inline-flex items-center gap-1 text-[12px] text-primary hover:underline cursor-pointer"
+                    >
+                      {copiedField === "DER signature" ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Copy hex
+                    </button>
+                  </div>
+                  <div className="font-mono-code text-[11.5px] text-foreground/90 break-all leading-relaxed">
+                    {assertion.sigHex}
+                  </div>
+                </div>
 
-          <div className="space-y-1">
-            <div className="text-[#5c6470]">P-256 signature R / low-S (ASN.1 DER)</div>
-            <div className="font-mono-code break-all rounded-[6px] border border-[#edf0f4] bg-[#f8f9fb] p-2 text-[11px] text-[#0a0a0a]">
-              r: {assertion.rHex.slice(0, 28)}…
-              <br />
-              s: {assertion.sHex.slice(0, 28)}…
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <div className="text-[#5c6470]">clientDataJSON (origin &amp; challenge bound)</div>
-            <div className="font-mono-code break-all rounded-[6px] border border-[#edf0f4] bg-[#f8f9fb] p-2 text-[11px] text-[#0a0a0a]">
-              {assertion.clientDataJSON}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {gnokeyCommand && (
-        <div className="pt-2 border-t border-[#edf0f4]">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setShowCli((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#1d5fbf] hover:underline"
-            >
-              <Terminal className="w-3.5 h-3.5" />
-              {showCli ? "Hide relayer-free gnokey escape hatch" : "Show relayer-free gnokey CLI escape hatch"}
-            </button>
-            {showCli && (
-              <button
-                type="button"
-                onClick={() => copy("cli", gnokeyCommand)}
-                className="inline-flex items-center gap-1 text-[12px] text-[#0a0a0a]"
-              >
-                {copiedField === "cli" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                Copy command
-              </button>
+                <div className="md:col-span-2 enclave-inset rounded-[10px] p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground font-medium">
+                      Domain-Separated Challenge &amp; clientDataJSON
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copy("clientDataJSON", assertion.clientDataJSON)}
+                      className="pressable inline-flex items-center gap-1 text-[12px] text-primary hover:underline cursor-pointer"
+                    >
+                      {copiedField === "clientDataJSON" ? (
+                        <Check className="h-3 w-3" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Copy JSON
+                    </button>
+                  </div>
+                  <div className="font-mono-code text-[11.5px] text-foreground/85 break-all">
+                    {assertion.clientDataJSON}
+                  </div>
+                </div>
+              </div>
             )}
-          </div>
-          {showCli && (
-            <pre className="mt-2 overflow-x-auto rounded-[6px] border border-[#dfe4ea] bg-[#0f131a] p-3 font-mono-code text-[11px] leading-relaxed text-[#e6edf5]">
-              {gnokeyCommand}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
+
+            {gnokeyCommand && (
+              <div className="rounded-[10px] border border-white/[0.08] bg-[#08080b] p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-muted-foreground">
+                    <Terminal className="h-3.5 w-3.5 text-primary" />
+                    Direct <span className="font-mono-code text-foreground">gnokey</span> escape hatch
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copy("gnokey command", gnokeyCommand)}
+                    className="pressable inline-flex items-center gap-1.5 rounded-[7px] border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[12px] font-medium text-foreground hover-surface cursor-pointer"
+                  >
+                    {copiedField === "gnokey command" ? (
+                      <Check className="h-3 w-3 text-[#34d399]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    Copy command
+                  </button>
+                </div>
+                <pre className="font-mono-code text-[11.5px] text-[#d4d4d8] overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
+                  {gnokeyCommand}
+                </pre>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </motion.div>
+    </AnimatePresence>
   );
 };
