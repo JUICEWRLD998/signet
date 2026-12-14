@@ -1,8 +1,22 @@
-import React, { useMemo, useState } from "react";
-import { CheckCircle2, FileText, MailCheck, ShieldAlert, ShieldOff, Upload } from "lucide-react";
+import React, { useState } from "react";
+import { toast } from "sonner";
+import {
+  CheckCircle2,
+  Clock,
+  FileUp,
+  Fingerprint,
+  MailCheck,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
+  Sparkles,
+} from "lucide-react";
 import { NetworkConfig, PACKAGES } from "../lib/config";
+import { OnChainAccount, buildGnokeyCallCmd, executeWithAdena } from "../lib/gnoRpc";
+import { RelayerStatus, relayExecute, relayRecover } from "../lib/relayerClient";
 import {
   PRE_SEEDED_ANCHORS,
+  ParsedDKIMPreview,
   SAMPLE_DKIM_EML,
   computeGuardianCommitment,
   parseDKIMPreview,
@@ -15,9 +29,18 @@ import {
   createSoftwareP256Passkey,
   signChallengeWithPasskey,
 } from "../lib/webauthn";
-import { OnChainAccount, buildGnokeyCallCmd, executeWithAdena } from "../lib/gnoRpc";
-import { RelayerStatus, relayExecute, relayRecover } from "../lib/relayerClient";
 import { AssertionInspector } from "../components/AssertionInspector";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+  Textarea,
+} from "../components/ui/primitives";
 
 interface RecoveryViewProps {
   network: NetworkConfig;
@@ -42,35 +65,46 @@ export const RecoveryView: React.FC<RecoveryViewProps> = ({
   onPasskeyCreated,
   onRefreshChain,
 }) => {
-  const [guardianEmail, setGuardianEmail] = useState("alice@gmail.com");
-  const [guardianSalt, setGuardianSalt] = useState("signet-salt-2026");
+  const [guardianEmail, setGuardianEmail] = useState("");
+  const [guardianSalt, setGuardianSalt] = useState(
+    () => `signet-${Math.random().toString(36).slice(2, 10)}`
+  );
   const [timelockBlocks, setTimelockBlocks] = useState("50");
+
   const [rawEML, setRawEML] = useState("");
-  const [targetAccountId, setTargetAccountId] = useState(activeAccountId || "alice");
+  const [parsedEml, setParsedEml] = useState<ParsedDKIMPreview | null>(null);
+  const [replacementLabel, setReplacementLabel] = useState("Recovered FaceID");
+
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastAssertion, setLastAssertion] = useState<SignedAssertionBundle | null>(null);
-  const [lastTxHash, setLastTxHash] = useState<string | undefined>();
-  const [gnokeyCmd, setGnokeyCmd] = useState<string | undefined>();
+  const [lastTxHash, setLastTxHash] = useState<string | null>(null);
+  const [gnokeyCmd, setGnokeyCmd] = useState<string | null>(null);
 
-  const parsedDkim = useMemo(() => parseDKIMPreview(rawEML), [rawEML]);
-  const activeKey = localKeys[0] || null;
+  const pendingRec = Boolean(account?.recovery?.pending);
+  const unlockHeight = account?.recovery?.unlockHeight ?? 0;
+  const blocksRemaining =
+    pendingRec && chainHeight > 0 ? Math.max(0, unlockHeight - chainHeight) : null;
+  const deadlineHeight = chainHeight > 0 ? chainHeight + 250 : 9_999_999;
 
   const handleSetGuardian = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    if (!activeKey) {
-      setErrorMsg("Create a Passkey vault in Sandbox first to authorize your email guardian.");
-      return;
-    }
     setBusy(true);
     try {
+      if (!activeAccountId || localKeys.length === 0) {
+        throw new Error("Create or select a Passkey vault on the Overview tab first.");
+      }
+      if (!guardianEmail.includes("@")) {
+        throw new Error("Enter a valid recovery email address.");
+      }
+      const activeKey = localKeys[0];
       const hashHex = await computeGuardianCommitment(guardianEmail, guardianSalt);
       const nonce = account?.nonce ?? 0;
-      const deadlineHeight = (chainHeight || 2_000_000) + 500;
       const payload = `${hashHex}|${guardianSalt}|${timelockBlocks}`;
+
       const challenge = await buildSignetChallenge({
         chainId: network.chainId,
         accountId: activeKey.accountId,
@@ -103,40 +137,58 @@ export const RecoveryView: React.FC<RecoveryViewProps> = ({
       if (relayer?.online) {
         const res = await relayExecute({ network: network.key, func: "SetGuardianHash", args });
         if (!res.ok) throw new Error(res.error);
-        setLastTxHash(res.txHash);
-        setStatusMsg(`Salted email commitment (${hashHex.slice(0, 14)}...) armed on-chain. Raw email is never stored.`);
+        setLastTxHash(res.txHash ?? null);
+        setStatusMsg(
+          `Salted email commitment (${hashHex.slice(0, 14)}…) armed on-chain. Raw email is never stored.`
+        );
+        toast.success("Salted email guardian armed on-chain");
         onRefreshChain();
       } else if (adenaAddr) {
         const hash = await executeWithAdena(adenaAddr, PACKAGES.signet, "SetGuardianHash", args);
         setLastTxHash(hash);
-        setStatusMsg("Submitted SetGuardianHash via Adena!");
+        setStatusMsg("Submitted SetGuardianHash via Adena.");
+        toast.success("Submitted SetGuardianHash via Adena");
         onRefreshChain();
       } else {
         setStatusMsg(
-          `Signed SetGuardianHash with commitment ${hashHex.slice(0, 16)}… (email stays private off-chain).`
+          `Salted commitment ${hashHex.slice(0, 16)}… signed with TouchID. Save your salt (${guardianSalt}) safely.`
         );
+        toast.success("Guardian commitment signed locally");
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleInitiateRecovery = async () => {
+  const handleEmlFile = async (file: File) => {
+    const text = await file.text();
+    setRawEML(text);
+    setParsedEml(parseDKIMPreview(text));
+    toast.message(`Parsed ${file.name}`);
+  };
+
+  const handleInitiateRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    if (!rawEML.trim()) {
-      setErrorMsg("Drop a raw .eml file or load the sample DKIM email first.");
-      return;
-    }
     setBusy(true);
     try {
-      setStatusMsg("Creating fresh replacement Passkey for recovery…");
-      const newRec = activeKey?.mode === "hardware"
-        ? await createHardwarePasskey(targetAccountId, "Recovered Passkey")
-        : await createSoftwareP256Passkey(targetAccountId, "Recovered Passkey");
-      newRec.keyId = "k-rec";
+      const targetAccountId = activeAccountId || "alice";
+      if (!rawEML.trim()) throw new Error("Drop or paste a raw DKIM-signed .eml message first.");
+
+      let newRec: LocalPasskeyRecord;
+      try {
+        newRec = await createHardwarePasskey(targetAccountId, replacementLabel || "Recovered Passkey");
+      } catch {
+        newRec = await createSoftwareP256Passkey(
+          targetAccountId,
+          `${replacementLabel || "Recovered Passkey"} (WebCrypto)`
+        );
+      }
       onPasskeyCreated(newRec);
 
       const args = [
@@ -147,22 +199,29 @@ export const RecoveryView: React.FC<RecoveryViewProps> = ({
         newRec.pubYHex,
         newRec.rpIdHashHex,
         newRec.origin,
-        "Recovered Passkey",
+        newRec.label,
       ];
       setGnokeyCmd(
-        buildGnokeyCallCmd(network, PACKAGES.signet, "InitiateDKIMRecovery", args, 120_000_000, "150000ugnot")
+        buildGnokeyCallCmd(
+          network,
+          PACKAGES.signet,
+          "InitiateDKIMRecovery",
+          args,
+          120_000_000,
+          "150000ugnot"
+        )
       );
 
       if (relayer?.online) {
-        setStatusMsg("Verifying RFC 6376 RSA-2048 DKIM signature on-chain via crypto/modexp…");
         const res = await relayRecover({
           network: network.key,
           func: "InitiateDKIMRecovery",
           args,
         });
         if (!res.ok) throw new Error(res.error);
-        setLastTxHash(res.txHash);
-        setStatusMsg("On-chain RSA-2048 DKIM proof accepted! Recovery timelock started.");
+        setLastTxHash(res.txHash ?? null);
+        setStatusMsg("DKIM RSA-2048 verified on-chain. Timelock countdown started.");
+        toast.success("DKIM RSA-2048 verified on-chain");
         onRefreshChain();
       } else if (adenaAddr) {
         const hash = await executeWithAdena(
@@ -175,31 +234,35 @@ export const RecoveryView: React.FC<RecoveryViewProps> = ({
           150_000
         );
         setLastTxHash(hash);
-        setStatusMsg("Submitted InitiateDKIMRecovery via Adena!");
+        setStatusMsg("Submitted InitiateDKIMRecovery via Adena.");
+        toast.success("Submitted DKIM recovery via Adena");
         onRefreshChain();
       } else {
         setStatusMsg(
-          "Parsed RFC 6376 DKIM email & generated replacement P-256 key. Use relayer or gnokey CLI below to submit."
+          `Replacement passkey "${newRec.label}" generated and InitiateDKIMRecovery payload ready.`
         );
+        toast.success("DKIM recovery payload prepared");
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleVetoRecovery = async () => {
+  const handleVeto = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
-    if (!activeKey) {
-      setErrorMsg("Need an active original Passkey on this device to veto recovery.");
-      return;
-    }
     setBusy(true);
     try {
+      if (!activeAccountId || localKeys.length === 0) {
+        throw new Error("An existing active enclave key is required to veto recovery.");
+      }
+      const activeKey = localKeys[0];
       const nonce = account?.nonce ?? 0;
-      const deadlineHeight = (chainHeight || 2_000_000) + 500;
+
       const challenge = await buildSignetChallenge({
         chainId: network.chainId,
         accountId: activeKey.accountId,
@@ -229,267 +292,294 @@ export const RecoveryView: React.FC<RecoveryViewProps> = ({
       if (relayer?.online) {
         const res = await relayExecute({ network: network.key, func: "CancelRecovery", args });
         if (!res.ok) throw new Error(res.error);
-        setLastTxHash(res.txHash);
-        setStatusMsg("Pending DKIM recovery immediately vetoed by original hardware Passkey!");
+        setLastTxHash(res.txHash ?? null);
+        setStatusMsg("Pending DKIM recovery cancelled immediately by existing Passkey.");
+        toast.success("Recovery vetoed with Passkey");
         onRefreshChain();
       } else {
-        setStatusMsg("Signed CancelRecovery Passkey veto assertion. Copy gnokey CLI below.");
+        setStatusMsg("CancelRecovery signed with TouchID.");
+        toast.success("CancelRecovery signed");
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const onFileUpload = (file: File | undefined) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setRawEML(String(reader.result || ""));
-    reader.readAsText(file);
+  const handleFinalize = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const args = [activeAccountId];
+      setGnokeyCmd(buildGnokeyCallCmd(network, PACKAGES.signet, "FinalizeRecovery", args));
+      if (relayer?.online) {
+        const res = await relayRecover({ network: network.key, func: "FinalizeRecovery", args });
+        if (!res.ok) throw new Error(res.error);
+        setLastTxHash(res.txHash ?? null);
+        setStatusMsg("Timelock elapsed. Replacement Passkey is now live on-chain.");
+        toast.success("Recovery finalized on-chain");
+        onRefreshChain();
+      } else {
+        setStatusMsg("FinalizeRecovery gnokey command ready below.");
+        toast.message("FinalizeRecovery command prepared");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-[24px] font-medium tracking-[-0.02em] text-[#0a0a0a]">
-          DKIM Email Recovery Studio
+    <div className="space-y-6">
+      <div className="border-b border-white/[0.07] pb-5">
+        <h1 className="text-[28px] font-semibold tracking-[-0.025em] text-foreground">
+          DKIM Email Recovery
         </h1>
-        <p className="text-[14px] text-[#5c6470] mt-0.5">
-          Lost your phone? Drop a DKIM-signed <span className="font-mono-code">.eml</span> from
-          Gmail, Proton, Fastmail, or Outlook. Gno <span className="font-mono-code">v1.8.1</span>{" "}
-          verifies the RSA-2048 signature on-chain via{" "}
-          <span className="font-mono-code">crypto/modexp</span> (~1.02M RSA gas) with timelock &amp;
-          instant Passkey veto.
+        <p className="text-[14px] text-muted-foreground mt-1 max-w-[68ch]">
+          Lost your device? Drop a DKIM-signed{" "}
+          <span className="font-mono-code text-foreground/85">.eml</span> from Proton, Fastmail,
+          Outlook, or Gmail. Gno{" "}
+          <span className="font-mono-code text-foreground/85">v1.8.1</span> verifies the RSA-2048
+          signature natively via{" "}
+          <span className="font-mono-code text-foreground/85">crypto/modexp</span> (~1.02M gas)
+          behind a block timelock with instant Passkey veto.
         </p>
       </div>
 
-      {/* Two-Column Settings Pattern (tasteskill v2 settings layout) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Step 1: Arm Salted Email Guardian */}
-        <form
-          onSubmit={handleSetGuardian}
-          className="lg:col-span-5 rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4"
-        >
-          <div className="border-b border-[#edf0f4] pb-3">
-            <h2 className="text-[16px] font-medium text-[#0a0a0a]">
-              1. Arm privacy-preserving guardian
-            </h2>
-            <p className="text-[12px] text-[#5c6470]">
-              Only <code className="font-mono-code">sha256(email | salt)</code> goes on-chain. Your
-              address stays hidden until recovery.
-            </p>
-          </div>
-
-          <label className="block space-y-1.5">
-            <span className="text-[13px] font-medium text-[#0a0a0a]">Guardian email address</span>
-            <input
-              type="email"
-              value={guardianEmail}
-              onChange={(e) => setGuardianEmail(e.target.value)}
-              className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 text-[13px]"
-            />
-          </label>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">Salt</span>
-              <input
-                type="text"
-                value={guardianSalt}
-                onChange={(e) => setGuardianSalt(e.target.value)}
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[12px]"
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#0a0a0a]">Timelock (blocks)</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={timelockBlocks}
-                onChange={(e) => setTimelockBlocks(e.target.value)}
-                className="w-full h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-3 font-mono-code text-[12px]"
-              />
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="pressable w-full h-[38px] rounded-[6px] bg-[#141414] text-white text-[13px] font-medium hover-primary disabled:opacity-50 inline-flex items-center justify-center gap-2"
-          >
-            <MailCheck className="w-4 h-4" />
-            Authorize Guardian with Passkey
-          </button>
-
-          {account?.recovery?.pending && (
-            <div className="rounded-[6px] border border-[#d97706] bg-[#fffbeb] p-3 space-y-2">
-              <div className="text-[12px] font-medium text-[#92400e]">
-                Recovery pending via {account.recovery.domain}/{account.recovery.selector} (unlocks
-                block {account.recovery.unlockHeight})
-              </div>
-              <button
-                type="button"
-                onClick={handleVetoRecovery}
-                disabled={busy}
-                className="pressable w-full h-[34px] rounded-[6px] bg-[#c4242a] text-white text-[12px] font-medium inline-flex items-center justify-center gap-1.5"
-              >
-                <ShieldOff className="w-3.5 h-3.5" />
-                Instant Passkey Veto (CancelRecovery)
-              </button>
-            </div>
-          )}
-
-          {/* Pre-seeded Live DNS DKIM Anchors */}
-          <div className="pt-3 border-t border-[#edf0f4] space-y-2">
-            <div className="text-[12px] font-medium text-[#0a0a0a]">
-              Pre-seeded on-chain RSA-2048 DNS anchors
-            </div>
-            <div className="divide-y divide-[#edf0f4] text-[12px]">
-              {PRE_SEEDED_ANCHORS.map((a) => (
-                <div key={`${a.domain}/${a.selector}`} className="py-1.5 flex items-center justify-between gap-2">
-                  <span className="font-mono-code text-[#0a0a0a]">
-                    {a.domain} <span className="text-[#5c6470]">({a.selector})</span>
-                  </span>
-                  <span className="font-mono-code text-[11px] text-[#1d5fbf]">
-                    {a.alg} · {a.bits}b
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </form>
-
-        {/* Step 2: Drop .eml & Inspect RFC 6376 Tags */}
-        <div className="lg:col-span-7 rounded-[8px] border border-[#dfe4ea] bg-white p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#edf0f4] pb-3">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left: Step 1 — Arm Salted Email Guardian */}
+        <Card className="lg:col-span-5">
+          <CardHeader>
             <div>
-              <h2 className="text-[16px] font-medium text-[#0a0a0a]">
-                2. Verify raw <span className="font-mono-code">.eml</span> via{" "}
-                <span className="font-mono-code">p/dkim</span>
-              </h2>
-              <p className="text-[12px] text-[#5c6470]">
-                Inspect every RFC 6376 tag before submitting to on-chain{" "}
-                <span className="font-mono-code">InitiateDKIMRecovery</span>.
-              </p>
+              <CardTitle>Arm Salted Guardian</CardTitle>
+              <CardDescription>
+                Only <span className="font-mono-code">SHA256(email|salt)</span> is stored on-chain.
+              </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setRawEML(SAMPLE_DKIM_EML)}
-                className="pressable h-[32px] rounded-[6px] bg-[#e8ecf1] px-2.5 text-[12px] font-medium text-[#0a0a0a] hover-surface inline-flex items-center gap-1.5"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Load verified sample .eml
-              </button>
-              <label className="pressable h-[32px] rounded-[6px] border border-[#cdd4dd] bg-white px-2.5 text-[12px] font-medium text-[#0a0a0a] hover-surface inline-flex items-center gap-1.5 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                Upload .eml
-                <input
-                  type="file"
-                  accept=".eml,message/rfc822,text/plain"
-                  className="hidden"
-                  onChange={(e) => onFileUpload(e.target.files?.[0])}
+            <Badge variant={account?.recovery?.configured ? "verified" : "neutral"}>
+              {account?.recovery?.configured ? "Armed" : "Unset"}
+            </Badge>
+          </CardHeader>
+
+          <CardContent>
+            <form onSubmit={handleSetGuardian} className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="text-[13px] font-medium text-foreground/90">
+                  Recovery email address
+                </span>
+                <Input
+                  type="email"
+                  value={guardianEmail}
+                  onChange={(e) => setGuardianEmail(e.target.value)}
+                  placeholder="you@proton.me"
                 />
               </label>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="block space-y-1">
-              <span className="text-[12px] font-medium text-[#0a0a0a]">Account ID to recover</span>
-              <input
-                type="text"
-                value={targetAccountId}
-                onChange={(e) => setTargetAccountId(e.target.value)}
-                className="w-full h-[36px] rounded-[6px] border border-[#cdd4dd] px-3 font-mono-code text-[12px]"
-              />
-            </label>
-            <div className="space-y-1">
-              <span className="text-[12px] font-medium text-[#0a0a0a]">Required signed Subject format</span>
-              <div className="h-[36px] rounded-[6px] border border-[#edf0f4] bg-[#f8f9fb] px-3 flex items-center font-mono-code text-[11px] text-[#5c6470] truncate">
-                SIGNET-RECOVER {targetAccountId || "<id>"} &lt;newPubX[:16]&gt;
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-medium text-foreground/90">Privacy salt</span>
+                  <Input
+                    type="text"
+                    value={guardianSalt}
+                    onChange={(e) => setGuardianSalt(e.target.value)}
+                    className="font-mono-code text-[12px]"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-medium text-foreground/90">
+                    Timelock (blocks)
+                  </span>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={timelockBlocks}
+                    onChange={(e) => setTimelockBlocks(e.target.value)}
+                    className="font-mono-code"
+                  />
+                </label>
               </div>
-            </div>
-          </div>
 
-          <textarea
-            rows={5}
-            value={rawEML}
-            onChange={(e) => setRawEML(e.target.value)}
-            placeholder="Paste raw RFC 5322 email source (Gmail -> Show original -> Copy to clipboard) or click 'Load verified sample .eml'…"
-            className="w-full rounded-[6px] border border-[#cdd4dd] bg-[#f8f9fb] p-3 font-mono-code text-[11.5px] leading-relaxed text-[#0a0a0a] focus:outline-none focus:border-[#141414]"
-          />
+              <Button type="submit" disabled={busy} className="w-full">
+                <Fingerprint className="h-4 w-4" />
+                {busy ? "Signing…" : "Arm Guardian with TouchID"}
+              </Button>
 
-          {/* Live Parsed RFC 6376 DKIM Tag Inspector */}
-          {parsedDkim && (
-            <div className="rounded-[6px] border border-[#dfe4ea] bg-[#f8f9fb] p-3.5 space-y-2 text-[12px]">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-[#0a0a0a]">Parsed RFC 6376 DKIM-Signature</span>
-                <span className="px-2 py-0.5 rounded-[4px] bg-[#e9f1fc] text-[#1d5fbf] font-mono-code text-[11px]">
-                  {parsedDkim.algorithm} · {parsedDkim.canonicalization}
+              <div className="border-t border-white/[0.06] pt-3.5 text-[12.5px] text-muted-foreground space-y-2">
+                <div className="font-medium text-foreground/90">Pre-seeded live DNS DKIM anchors</div>
+                <div className="grid grid-cols-1 gap-1.5 font-mono-code text-[11.5px]">
+                  {PRE_SEEDED_ANCHORS.map((a) => (
+                    <div
+                      key={`${a.domain}:${a.selector}`}
+                      className="flex items-center justify-between text-muted-foreground"
+                    >
+                      <span className="text-foreground/85">{a.domain}</span>
+                      <span>
+                        {a.selector} · {a.bits}b
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        {/* Right: Step 2 — Drop .eml & Recover or Veto */}
+        <Card className="lg:col-span-7">
+          <CardHeader>
+            <div>
+              <CardTitle>Verify .eml &amp; Rotate Enclave Key</CardTitle>
+              <CardDescription>
+                Upload a raw <span className="font-mono-code">.eml</span> whose Subject contains{" "}
+                <span className="font-mono-code text-foreground/85">
+                  SIGNET-RECOVER {activeAccountId || "<id>"} &lt;newKeyHash&gt;
                 </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 font-mono-code text-[11.5px]">
-                <div>
-                  <span className="text-[#5c6470]">d=</span> {parsedDkim.domain}
-                </div>
-                <div>
-                  <span className="text-[#5c6470]">s=</span> {parsedDkim.selector}
-                </div>
-                <div className="sm:col-span-2 truncate">
-                  <span className="text-[#5c6470]">From:</span> {parsedDkim.fromEmail}
-                </div>
-                <div className="sm:col-span-2 truncate">
-                  <span className="text-[#5c6470]">Subject:</span> {parsedDkim.subject}
-                </div>
-                <div className="sm:col-span-2 truncate">
-                  <span className="text-[#5c6470]">bh=</span> {parsedDkim.bodyHash}
-                </div>
-                <div className="sm:col-span-2 truncate">
-                  <span className="text-[#5c6470]">h=</span> {parsedDkim.signedHeaders.join(":")}
-                </div>
-              </div>
-              {parsedDkim.warnings.map((w) => (
-                <div key={w} className="text-[#92400e] text-[11.5px]">
-                  Warning: {w}
-                </div>
-              ))}
+              </CardDescription>
             </div>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            <button
+            <Button
               type="button"
-              disabled={busy || !rawEML.trim()}
-              onClick={handleInitiateRecovery}
-              className="pressable flex-1 h-[38px] rounded-[6px] bg-[#141414] px-4 text-[13px] font-medium text-white hover-primary disabled:opacity-40"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setRawEML(SAMPLE_DKIM_EML);
+                setParsedEml(parseDKIMPreview(SAMPLE_DKIM_EML));
+                toast.message("Loaded sample RFC 6376 .eml");
+              }}
             >
-              {busy ? "Verifying DKIM on-chain…" : "Initiate RSA-2048 DKIM Recovery"}
-            </button>
-            <button
-              type="button"
-              disabled={busy || !activeKey}
-              onClick={handleVetoRecovery}
-              className="pressable h-[38px] rounded-[6px] border border-[#cdd4dd] bg-white px-4 text-[13px] font-medium text-[#0a0a0a] hover-surface disabled:opacity-40"
-            >
-              Demo Passkey Veto
-            </button>
-          </div>
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              Load sample .eml
+            </Button>
+          </CardHeader>
 
-          {statusMsg && (
-            <div className="rounded-[6px] bg-[#e9f1fc] px-3 py-2 text-[13px] text-[#1d5fbf] flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{statusMsg}</span>
-            </div>
-          )}
-          {errorMsg && (
-            <div className="rounded-[6px] border border-[#f5c2c4] bg-[#ffedea] px-3 py-2 text-[13px] text-[#831c1e] flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-        </div>
+          <CardContent className="space-y-4">
+            {pendingRec && (
+              <div className="rounded-[10px] border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13.5px] font-medium text-[#fcd34d]">
+                    <Clock className="h-4 w-4" />
+                    Recovery Timelock Active (unlocks at block #{unlockHeight})
+                  </div>
+                  {blocksRemaining !== null && (
+                    <Badge variant="warning">{blocksRemaining} blocks left</Badge>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="destructive" onClick={handleVeto}>
+                    <ShieldOff className="h-3.5 w-3.5" />
+                    Veto with Existing Passkey
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="verified"
+                    disabled={blocksRemaining !== null && blocksRemaining > 0}
+                    onClick={handleFinalize}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Finalize Recovery
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleInitiateRecovery} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+                <label className="block space-y-1.5">
+                  <span className="text-[13px] font-medium text-foreground/90">
+                    Replacement device label
+                  </span>
+                  <Input
+                    type="text"
+                    value={replacementLabel}
+                    onChange={(e) => setReplacementLabel(e.target.value)}
+                  />
+                </label>
+
+                <label className="pressable inline-flex h-[40px] cursor-pointer items-center justify-center gap-2 rounded-[8px] border border-dashed border-white/18 bg-white/[0.02] px-4 text-[13px] font-medium text-foreground hover-surface">
+                  <FileUp className="h-4 w-4 text-primary" />
+                  Load .eml file
+                  <input
+                    type="file"
+                    accept=".eml,message/rfc822,text/plain"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleEmlFile(f);
+                    }}
+                  />
+                </label>
+              </div>
+
+              <Textarea
+                rows={5}
+                value={rawEML}
+                onChange={(e) => {
+                  setRawEML(e.target.value);
+                  setParsedEml(e.target.value.trim() ? parseDKIMPreview(e.target.value) : null);
+                }}
+                placeholder="Paste raw RFC 5322 .eml with DKIM-Signature header here…"
+                className="font-mono-code text-[12px]"
+              />
+
+              {parsedEml && (
+                <div className="enclave-inset rounded-[10px] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+                  <div>
+                    <div className="text-muted-foreground">From</div>
+                    <div className="font-mono-code text-foreground truncate mt-0.5">
+                      {parsedEml.fromEmail || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">DKIM Domain</div>
+                    <div className="font-mono-code text-[#34d399] truncate mt-0.5">
+                      {parsedEml.domain || "missing"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">Selector</div>
+                    <div className="font-mono-code text-foreground truncate mt-0.5">
+                      {parsedEml.selector || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">Algorithm</div>
+                    <div className="font-mono-code text-foreground truncate mt-0.5">
+                      {parsedEml.algorithm || "—"}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <Button type="submit" disabled={busy || !rawEML.trim()} className="w-full">
+                <MailCheck className="h-4 w-4" />
+                {busy
+                  ? "Preparing DKIM Proof…"
+                  : "Verify DKIM On-Chain & Enroll Replacement Key"}
+              </Button>
+            </form>
+
+            {statusMsg && (
+              <div className="rounded-[10px] border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3.5 py-2.5 text-[13px] text-[#a7f3d0] flex items-start gap-2.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[#34d399]" />
+                <span>{statusMsg}</span>
+              </div>
+            )}
+            {errorMsg && (
+              <div className="rounded-[10px] border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3.5 py-2.5 text-[13px] text-[#fecaca] flex items-start gap-2.5">
+                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-[#f87171]" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <AssertionInspector
@@ -497,8 +587,7 @@ export const RecoveryView: React.FC<RecoveryViewProps> = ({
         txHash={lastTxHash}
         gnokeyCommand={gnokeyCmd}
         network={network}
-        accountId={targetAccountId}
-        pkgPath={PACKAGES.signet}
+        accountId={activeAccountId}
       />
     </div>
   );

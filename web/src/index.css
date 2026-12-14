@@ -1,64 +1,109 @@
 @import "tailwindcss";
 
-/*
- * Signet Design System — Achromatic Ledger (tasteskill v2 + Apple Design + Mobile Native)
- * Cool ledger blue-grey ground (#f2f4f7), crisp 1px-ruled white surfaces (#ffffff),
- * near-black primary actions (#141414), and deep cryptographic sapphire (#1d5fbf)
- * reserved strictly for verified hardware enclave & DKIM proof data.
- */
+@theme {
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-verified: var(--seal-emerald);
+  --color-warning: var(--timelock-amber);
+}
+
 :root {
-  --ground: #f2f4f7;
-  --surface: #ffffff;
-  --raised: #e8ecf1;
-  --border: #dfe4ea;
-  --rule: #edf0f4;
-  --control: #cdd4dd;
-  --text: #0a0a0a;
-  --muted: #5c6470;
-  --accent: #141414;
-  --sapphire: #1d5fbf;
-  --sapphire-soft: #e9f1fc;
-  --positive: #2e7d32;
-  --negative: #c4242a;
-  --warning: #92400e;
-  --pill-positive-bg: #dcfae5;
-  --pill-positive-ink: #04250e;
-  --pill-negative-bg: #ffedea;
-  --pill-negative-ink: #831c1e;
-  --pill-warning-bg: #fffbeb;
-  --pill-warning-ink: #92400e;
-  --pill-neutral-bg: #e8ecf1;
-  --pill-neutral-ink: #353c46;
-  --radius-card: 8px;
-  --radius-control: 6px;
+  /* Signet Obsidian Enclave & Burnished Gold Domain Tokens */
+  --enclave-obsidian: #09090b;
+  --enclave-plate: #111115;
+  --enclave-raised: #17171d;
+  --enclave-inset: #0c0c10;
+  --signet-gold: #e6b34b;
+  --signet-gold-hover: #f0c260;
+  --signet-gold-ink: #0d0a04;
+  --seal-emerald: #34d399;
+  --timelock-amber: #f59e0b;
+  --tamper-crimson: #f87171;
+
+  /* Mapped shadcn/ui semantic theme variables */
+  --background: var(--enclave-obsidian);
+  --foreground: #f4f4f6;
+  --card: var(--enclave-plate);
+  --card-foreground: #f4f4f6;
+  --popover: var(--enclave-raised);
+  --popover-foreground: #f4f4f6;
+  --primary: var(--signet-gold);
+  --primary-foreground: var(--signet-gold-ink);
+  --secondary: #1b1b22;
+  --secondary-foreground: #e4e4e7;
+  --muted: #15151a;
+  --muted-foreground: #a1a1aa;
+  --accent: #1d1d25;
+  --accent-foreground: #f4f4f6;
+  --destructive: #dc2626;
+  --destructive-foreground: #fef2f2;
+  --border: #202028;
+  --border-strong: #2c2c38;
+  --input: #262630;
+  --ring: var(--signet-gold);
+
+  /* Easing curves (Emil Kowalski / Apple) */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
 }
 
-html {
+* {
+  box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
-  background-color: var(--ground);
-  color: var(--text);
-  font-family: "Geist", system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-  overscroll-behavior-y: none;
 }
 
+html,
 body {
   margin: 0;
-  background-color: var(--ground);
-  color: var(--text);
+  padding: 0;
   min-height: 100dvh;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  caret-color: var(--signet-gold);
+  overscroll-behavior-y: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-.font-mono-code {
-  font-family: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+h1,
+h2,
+h3 {
+  text-wrap: balance;
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+p {
+  text-wrap: pretty;
+}
+
+a {
+  text-underline-offset: 3px;
 }
 
 button,
@@ -66,32 +111,26 @@ a,
 [role="button"] {
   touch-action: manipulation;
   user-select: none;
-  -webkit-user-select: none;
 }
 
-/* Instant pointer-down press feedback (Apple Design §1 + Emil Design Eng) */
-.pressable {
-  transition: transform 110ms var(--ease-out), background-color 140ms ease, border-color 140ms ease;
+/* Custom themed scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--enclave-obsidian);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  border: 2px solid var(--enclave-obsidian);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
-.pressable:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-/* Gate hover effects strictly to fine hover-capable pointers (mobile-native §1) */
-@media (hover: hover) and (pointer: fine) {
-  .hover-surface:hover {
-    background-color: var(--raised);
-  }
-  .hover-primary:hover:not(:disabled) {
-    background-color: #262626;
-  }
-  .hover-row:hover {
-    background-color: #f7f9fb;
-  }
-}
-
-/* Prevent iOS Safari auto-zoom on form inputs without disabling user zoom (mobile-native §4) */
+/* Prevent iOS Safari input auto-zoom */
 @media (pointer: coarse) {
   input,
   textarea,
@@ -100,15 +139,71 @@ a,
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Machined obsidian plate elevation (solid whisper-quiet borders, zero heavy shadow) */
+.enclave-plate {
+  background-color: var(--enclave-plate);
+  border: 1px solid #1e1e26;
+}
+
+.enclave-vault-card {
+  background-color: #131319;
+  border: 1px solid #282834;
+}
+
+.enclave-inset {
+  background-color: var(--enclave-inset);
+  border: 1px solid #23232e;
+}
+
+/* Tactile press feedback (Emil Kowalski: scale 0.97 on :active) */
+.pressable {
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+
+.pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Pointer-gated hover */
+@media (hover: hover) and (pointer: fine) {
+  .hover-surface:hover {
+    background-color: rgba(255, 255, 255, 0.055);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .hover-primary:hover:not(:disabled) {
+    background-color: var(--signet-gold-hover);
   }
 }
 
+/* Keyboard focus ring */
+:focus-visible {
+  outline: 2px solid rgba(230, 179, 75, 0.65);
+  outline-offset: 2px;
+}
+
 .safe-bottom {
-  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pressable {
+    transition: opacity 120ms ease, background-color 120ms ease;
+  }
+  .pressable:active:not(:disabled) {
+    transform: none;
+  }
 }

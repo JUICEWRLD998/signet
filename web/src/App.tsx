@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { toast } from "sonner";
 import { DEFAULT_NETWORK, NETWORKS, NetworkKey } from "./lib/config";
 import {
   BoardState,
@@ -29,174 +30,165 @@ export const App: React.FC = () => {
   const [chainHeight, setChainHeight] = useState<number>(0);
   const [stats, setStats] = useState<ProtocolStats | null>(null);
   const [relayer, setRelayer] = useState<RelayerStatus | null>(null);
-  const [board, setBoard] = useState<BoardState | null>(null);
-
-  const [savedAccountIds, setSavedAccountIds] = useState<string[]>(() =>
-    listSavedAccountIds(DEFAULT_NETWORK)
-  );
-  const [activeAccountId, setActiveAccountId] = useState<string>(
-    () => listSavedAccountIds(DEFAULT_NETWORK)[0] || ""
-  );
+  const [activeAccountId, setActiveAccountId] = useState<string>(() => {
+    const saved = listSavedAccountIds(DEFAULT_NETWORK);
+    return saved[0] || "";
+  });
   const [account, setAccount] = useState<OnChainAccount | null>(null);
-  const [localKeys, setLocalKeys] = useState<LocalPasskeyRecord[]>(() =>
-    activeAccountId ? getLocalPasskeys(DEFAULT_NETWORK, activeAccountId) : []
-  );
+  const [board, setBoard] = useState<BoardState | null>(null);
   const [adenaAddr, setAdenaAddr] = useState<string | null>(null);
-  const [adenaNotice, setAdenaNotice] = useState<string | null>(null);
+  const [, setStorageTick] = useState(0);
+
+  const localKeys = activeAccountId ? getLocalPasskeys(networkKey, activeAccountId) : [];
+
+  const selectAccount = useCallback((id: string) => {
+    setActiveAccountId(id.trim().toLowerCase());
+  }, []);
+
+  const handlePasskeyCreated = useCallback(
+    (rec: LocalPasskeyRecord) => {
+      saveLocalPasskey(networkKey, rec);
+      setActiveAccountId(rec.accountId);
+      setStorageTick((n) => n + 1);
+    },
+    [networkKey]
+  );
 
   const refreshChain = useCallback(async () => {
-    const net = NETWORKS[networkKey];
-    const [h, st, brd, rel] = await Promise.all([
-      queryChainHeight(net).catch(() => 0),
-      queryProtocolStats(net).catch(() => null),
-      queryBoardNotes(net).catch(() => null),
-      fetchRelayerStatus(networkKey),
-    ]);
-    if (h > 0) setChainHeight(h);
-    setStats(st);
-    setBoard(brd);
-    setRelayer(rel);
+    try {
+      const [h, st, rel, bd] = await Promise.all([
+        queryChainHeight(network).catch(() => 0),
+        queryProtocolStats(network).catch(() => null),
+        fetchRelayerStatus(networkKey).catch(() => null),
+        queryBoardNotes(network).catch(() => null),
+      ]);
+      if (h > 0) setChainHeight(h);
+      if (st) setStats(st);
+      if (rel) setRelayer(rel);
+      if (bd) setBoard(bd);
 
-    if (activeAccountId) {
-      const acct = await queryAccount(net, activeAccountId).catch(() => null);
-      setAccount(acct);
-    } else {
-      setAccount(null);
+      if (activeAccountId) {
+        const acc = await queryAccount(network, activeAccountId).catch(() => null);
+        setAccount(acc);
+      } else {
+        setAccount(null);
+      }
+    } catch {
+      // Retain last known state on transient RPC hiccup
     }
-  }, [networkKey, activeAccountId]);
+  }, [network, networkKey, activeAccountId]);
 
   useEffect(() => {
-    const saved = listSavedAccountIds(networkKey);
-    setSavedAccountIds(saved);
-    if (activeAccountId) {
-      setLocalKeys(getLocalPasskeys(networkKey, activeAccountId));
-    } else if (saved[0]) {
-      setActiveAccountId(saved[0]);
-      setLocalKeys(getLocalPasskeys(networkKey, saved[0]));
-    } else {
-      setLocalKeys([]);
-    }
-  }, [networkKey, activeAccountId]);
-
-  useEffect(() => {
-    void refreshChain();
+    refreshChain();
+    const timer = setInterval(refreshChain, 15_000);
+    return () => clearInterval(timer);
   }, [refreshChain]);
 
-  const handleSelectAccount = (id: string) => {
-    setActiveAccountId(id);
-    setLocalKeys(getLocalPasskeys(networkKey, id));
-  };
-
-  const handlePasskeyCreated = (rec: LocalPasskeyRecord) => {
-    saveLocalPasskey(networkKey, rec);
-    setSavedAccountIds(listSavedAccountIds(networkKey));
-    setLocalKeys(getLocalPasskeys(networkKey, rec.accountId));
-  };
-
   const handleConnectAdena = async () => {
-    setAdenaNotice(null);
     try {
       const addr = await connectAdena();
       setAdenaAddr(addr);
+      toast.success(`Adena connected: ${addr.slice(0, 10)}…${addr.slice(-4)}`);
     } catch (err) {
-      setAdenaNotice(err instanceof Error ? err.message : String(err));
-      setTimeout(() => setAdenaNotice(null), 4500);
+      toast.info(err instanceof Error ? err.message : "Adena extension not installed");
     }
   };
 
+  const handleSwitchNetwork = (next: NetworkKey) => {
+    setNetworkKey(next);
+    setChainHeight(0);
+    setStats(null);
+    setAccount(null);
+    setBoard(null);
+    const saved = listSavedAccountIds(next);
+    setActiveAccountId(saved[0] || "");
+    toast.message(`Switched to ${NETWORKS[next].label} (${NETWORKS[next].chainId})`);
+  };
+
   return (
-    <Shell
-      activeTab={activeTab}
-      onSelectTab={setActiveTab}
-      network={network}
-      onSwitchNetwork={(nk) => {
-        setNetworkKey(nk);
-        setStats(null);
-        setAccount(null);
-      }}
-      chainHeight={chainHeight}
-      activeAccountId={activeAccountId}
-      adenaAddr={adenaAddr}
-      onConnectAdena={handleConnectAdena}
-    >
-      {adenaNotice && (
-        <div className="mb-4 rounded-[6px] border border-[#dfe4ea] bg-white px-3.5 py-2.5 text-[13px] text-[#5c6470]">
-          {adenaNotice}
-        </div>
-      )}
+    <MotionConfig reducedMotion="user">
+      <Shell
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        network={network}
+        onSwitchNetwork={handleSwitchNetwork}
+        chainHeight={chainHeight}
+        activeAccountId={activeAccountId}
+        adenaAddr={adenaAddr}
+        onConnectAdena={handleConnectAdena}
+      >
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, transform: "translateY(6px)" }}
+            animate={{ opacity: 1, transform: "translateY(0px)" }}
+            exit={{ opacity: 0, transform: "translateY(-4px)" }}
+            transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+          >
+            {activeTab === "sandbox" && (
+              <SandboxView
+                network={network}
+                stats={stats}
+                relayer={relayer}
+                chainHeight={chainHeight}
+                activeAccountId={activeAccountId}
+                account={account}
+                localKeys={localKeys}
+                adenaAddr={adenaAddr}
+                onSelectAccount={selectAccount}
+                onPasskeyCreated={handlePasskeyCreated}
+                onRefreshChain={refreshChain}
+                onNavigateVault={() => setActiveTab("vault")}
+              />
+            )}
 
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={`${activeTab}-${networkKey}`}
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -4 }}
-          transition={{ type: "spring", duration: 0.24, bounce: 0 }}
-        >
-          {activeTab === "sandbox" && (
-            <SandboxView
-              network={network}
-              stats={stats}
-              relayer={relayer}
-              activeAccountId={activeAccountId}
-              account={account}
-              localKeys={localKeys}
-              savedAccountIds={savedAccountIds}
-              adenaAddr={adenaAddr}
-              onSelectAccount={handleSelectAccount}
-              onPasskeyCreated={handlePasskeyCreated}
-              onRefreshChain={refreshChain}
-              onNavigateVault={() => setActiveTab("vault")}
-            />
-          )}
+            {activeTab === "vault" && (
+              <VaultView
+                network={network}
+                chainHeight={chainHeight}
+                relayer={relayer}
+                activeAccountId={activeAccountId}
+                account={account}
+                localKeys={localKeys}
+                adenaAddr={adenaAddr}
+                onPasskeyCreated={handlePasskeyCreated}
+                onRefreshChain={refreshChain}
+              />
+            )}
 
-          {activeTab === "vault" && (
-            <VaultView
-              network={network}
-              chainHeight={chainHeight}
-              relayer={relayer}
-              activeAccountId={activeAccountId}
-              account={account}
-              localKeys={localKeys}
-              adenaAddr={adenaAddr}
-              onPasskeyCreated={handlePasskeyCreated}
-              onRefreshChain={refreshChain}
-            />
-          )}
+            {activeTab === "board" && (
+              <BoardView
+                network={network}
+                chainHeight={chainHeight}
+                relayer={relayer}
+                board={board}
+                activeAccountId={activeAccountId}
+                account={account}
+                localKeys={localKeys}
+                adenaAddr={adenaAddr}
+                onRefreshChain={refreshChain}
+              />
+            )}
 
-          {activeTab === "board" && (
-            <BoardView
-              network={network}
-              chainHeight={chainHeight}
-              relayer={relayer}
-              board={board}
-              activeAccountId={activeAccountId}
-              account={account}
-              localKeys={localKeys}
-              adenaAddr={adenaAddr}
-              onRefreshChain={refreshChain}
-            />
-          )}
+            {activeTab === "recovery" && (
+              <RecoveryView
+                network={network}
+                chainHeight={chainHeight}
+                relayer={relayer}
+                activeAccountId={activeAccountId}
+                account={account}
+                localKeys={localKeys}
+                adenaAddr={adenaAddr}
+                onPasskeyCreated={handlePasskeyCreated}
+                onRefreshChain={refreshChain}
+              />
+            )}
 
-          {activeTab === "recovery" && (
-            <RecoveryView
-              network={network}
-              chainHeight={chainHeight}
-              relayer={relayer}
-              activeAccountId={activeAccountId}
-              account={account}
-              localKeys={localKeys}
-              adenaAddr={adenaAddr}
-              onPasskeyCreated={handlePasskeyCreated}
-              onRefreshChain={refreshChain}
-            />
-          )}
-
-          {activeTab === "sdk" && <SdkView network={network} />}
-        </motion.div>
-      </AnimatePresence>
-    </Shell>
+            {activeTab === "sdk" && <SdkView network={network} />}
+          </motion.div>
+        </AnimatePresence>
+      </Shell>
+    </MotionConfig>
   );
 };
-
 export default App;
