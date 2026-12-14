@@ -1,0 +1,2 @@
+module = "gno.land/p/signet/p0bench"
+gno = "0.9"
