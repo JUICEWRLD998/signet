@@ -5,11 +5,34 @@ import (
 	"chain/banker"
 	"chain/runtime"
 	"encoding/hex"
+	"math"
 	"strconv"
 	"strings"
 
 	"gno.land/p/g1dz8e8jwywzx5q285pyu8kkx2yxfqfcckkun02y/webauthn"
 )
+
+func assertNotInAction() {
+	if inAction {
+		panic("signet: reentrant call rejected")
+	}
+}
+
+// CurrentActionAmount returns the exact native ugnot transferred to the currently executing
+// ActionTarget inside ExecuteAction (0 outside an active ExecuteAction call).
+func CurrentActionAmount() int64 {
+	if !inAction {
+		return 0
+	}
+	return activeActionAmount
+}
+
+func safeAddUgnot(a, b int64) int64 {
+	if a < 0 || b < 0 || a > math.MaxInt64-b {
+		panic("signet: ugnot amount overflow or negative value")
+	}
+	return a + b
+}
 
 func checkDeadlineAndFee(maxRelayerFee, relayerFee, deadlineHeight int64) {
 	if runtime.ChainHeight() > deadlineHeight {
@@ -116,7 +139,7 @@ func checkSingleKeySpendCap(acct *Account, totalSpendUgnot int64) {
 	if acct.Policy.PerTxCapUgnot > 0 && totalSpendUgnot > acct.Policy.PerTxCapUgnot {
 		panic("signet: amount exceeds single-key PerTxCapUgnot; use ExecuteMultiSig with multiple Passkeys")
 	}
-	if acct.Policy.WindowCapUgnot > 0 && spent+totalSpendUgnot > acct.Policy.WindowCapUgnot {
+	if acct.Policy.WindowCapUgnot > 0 && (spent >= acct.Policy.WindowCapUgnot || totalSpendUgnot > acct.Policy.WindowCapUgnot-spent) {
 		panic("signet: amount exceeds rolling WindowCapUgnot; use ExecuteMultiSig with multiple Passkeys")
 	}
 }
@@ -160,19 +183,23 @@ func ExecuteSendWithPasskey(
 	deadlineHeight int64,
 ) {
 	assertNotPaused()
+	assertNotInAction()
 	if !toAddr.IsValid() {
 		panic("signet: invalid recipient address")
 	}
 	if amountUgnot <= 0 {
 		panic("signet: transfer amount must be positive")
 	}
+	checkDeadlineAndFee(maxRelayerFee, relayerFee, deadlineHeight)
+	totalSpend := safeAddUgnot(amountUgnot, relayerFee)
+
 	acct := mustGetAccount(accountID)
 	if acct.Policy.Threshold > 1 {
 		panic("signet: account policy requires multi-sig (" + strconv.Itoa(acct.Policy.Threshold) + " Passkeys); use ExecuteMultiSig")
 	}
 
 	// Fast fail on single-key spending cap BEFORE spending P-256 verification gas
-	checkSingleKeySpendCap(acct, amountUgnot+relayerFee)
+	checkSingleKeySpendCap(acct, totalSpend)
 
 	verifySinglePasskeyTx(
 		cur, acct, keyID, "SEND", toAddr.String(), amountUgnot,
@@ -180,7 +207,7 @@ func ExecuteSendWithPasskey(
 		maxRelayerFee, relayerFee, deadlineHeight,
 	)
 
-	recordSingleKeySpend(acct, amountUgnot+relayerFee)
+	recordSingleKeySpend(acct, totalSpend)
 
 	sub := cur.Sub(acct.ID)
 	b := banker.NewBanker(banker.BankerTypeRealmSend, sub)
@@ -209,6 +236,7 @@ func ExecuteMultiSig(
 	deadlineHeight int64,
 ) {
 	assertNotPaused()
+	assertNotInAction()
 	if !toAddr.IsValid() {
 		panic("signet: invalid recipient address")
 	}
@@ -217,6 +245,7 @@ func ExecuteMultiSig(
 	}
 	acct := mustGetAccount(accountID)
 	checkDeadlineAndFee(maxRelayerFee, relayerFee, deadlineHeight)
+	_ = safeAddUgnot(amountUgnot, relayerFee)
 
 	keyIDs := strings.Split(keyIDsCSV, ",")
 	authDatas := strings.Split(authDataCSV, ",")
@@ -235,23 +264,32 @@ func ExecuteMultiSig(
 		panic("signet: mismatched multi-sig assertion array lengths")
 	}
 
+	// Fast-fail on duplicate or non-active keys BEFORE paying P-256 verification gas
+	seenKeys := make(map[string]bool)
+	trimmedKeyIDs := make([]string, len(keyIDs))
+	for i := 0; i < len(keyIDs); i++ {
+		kid := strings.TrimSpace(keyIDs[i])
+		if seenKeys[kid] {
+			panic("signet: duplicate Passkey in multi-sig: " + kid)
+		}
+		if findActiveKey(acct, kid) == nil {
+			panic("signet: passkey " + kid + " not found or revoked")
+		}
+		seenKeys[kid] = true
+		trimmedKeyIDs[i] = kid
+	}
+
 	challenge := BuildChallenge(
 		runtime.ChainID(), PkgPath, acct.ID, acct.Nonce,
 		"MULTISIG_SEND", toAddr.String(), amountUgnot, PayloadHashHex(memo),
 		maxRelayerFee, deadlineHeight,
 	)
 
-	seenKeys := make(map[string]bool)
-	verifiedKeys := make([]*Passkey, 0, len(keyIDs))
-	verifiedResults := make([]webauthn.AssertionResult, 0, len(keyIDs))
+	verifiedKeys := make([]*Passkey, 0, len(trimmedKeyIDs))
+	verifiedResults := make([]webauthn.AssertionResult, 0, len(trimmedKeyIDs))
 
-	for i := 0; i < len(keyIDs); i++ {
-		kid := strings.TrimSpace(keyIDs[i])
-		if seenKeys[kid] {
-			panic("signet: duplicate Passkey in multi-sig: " + kid)
-		}
-		seenKeys[kid] = true
-		k, res := verifyPasskeyAssertion(acct, kid, challenge, authDatas[i], clientDatas[i], sigs[i])
+	for i := 0; i < len(trimmedKeyIDs); i++ {
+		k, res := verifyPasskeyAssertion(acct, trimmedKeyIDs[i], challenge, authDatas[i], clientDatas[i], sigs[i])
 		verifiedKeys = append(verifiedKeys, k)
 		verifiedResults = append(verifiedResults, res)
 	}
@@ -308,9 +346,13 @@ func ExecuteAction(
 	deadlineHeight int64,
 ) string {
 	assertNotPaused()
+	assertNotInAction()
 	if amountUgnot < 0 {
 		panic("signet: amountUgnot cannot be negative")
 	}
+	checkDeadlineAndFee(maxRelayerFee, relayerFee, deadlineHeight)
+	totalSpend := safeAddUgnot(amountUgnot, relayerFee)
+
 	reg, ok := targets[targetName]
 	if !ok {
 		panic("signet: unknown action target: " + targetName)
@@ -320,8 +362,8 @@ func ExecuteAction(
 		panic("signet: account requires multi-sig for value-bearing actions")
 	}
 
-	if amountUgnot+relayerFee > 0 {
-		checkSingleKeySpendCap(acct, amountUgnot+relayerFee)
+	if totalSpend > 0 {
+		checkSingleKeySpendCap(acct, totalSpend)
 	}
 
 	verifySinglePasskeyTx(
@@ -330,8 +372,8 @@ func ExecuteAction(
 		maxRelayerFee, relayerFee, deadlineHeight,
 	)
 
-	if amountUgnot+relayerFee > 0 {
-		recordSingleKeySpend(acct, amountUgnot+relayerFee)
+	if totalSpend > 0 {
+		recordSingleKeySpend(acct, totalSpend)
 	}
 
 	sub := cur.Sub(acct.ID)
@@ -344,6 +386,14 @@ func ExecuteAction(
 			b.SendCoins(sub.Address(), cur.Previous().Address(), chain.NewCoins(chain.NewCoin("ugnot", relayerFee)))
 		}
 	}
+
+	// Lock reentrancy & publish exact attached ugnot for the callee during this call only.
+	inAction = true
+	activeActionAmount = amountUgnot
+	defer func() {
+		inAction = false
+		activeActionAmount = 0
+	}()
 
 	// Cross into downstream realm presenting sub's isolated g1... identity.
 	// Callee sees cur.Previous().Address() == sub.Address() and CANNOT mint a banker for sub!

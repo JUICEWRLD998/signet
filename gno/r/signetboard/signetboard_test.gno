@@ -93,4 +93,21 @@ func TestSignetBoardCrossRealmPostAndTip(cur realm, t *testing.T) {
 	if j := GetNotesJSON(); !strings.Contains(j, `"totalTipsUgnot":100000`) {
 		t.Fatalf("GetNotesJSON unexpected output: %s", j)
 	}
+	if signet.CurrentActionAmount() != 0 {
+		t.Fatalf("expected signet.CurrentActionAmount() == 0 after ExecuteAction")
+	}
+
+	// 6. Adversarial: direct spoofing of OnSignetAction outside r/signet cur.Sub() MUST panic
+	panicked := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+			}
+		}()
+		singleton.OnSignetAction(cur, "POST", "spoofed")
+	}()
+	if !panicked {
+		t.Fatalf("expected direct OnSignetAction spoofing to panic")
+	}
 }

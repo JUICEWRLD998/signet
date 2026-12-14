@@ -233,6 +233,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
         newRec.pubYHex,
         newRec.rpIdHashHex,
         newRec.origin,
+        newRec.label,
       ].join("|");
 
       const challenge = await buildSignetChallenge({
@@ -301,11 +302,12 @@ export const VaultView: React.FC<VaultViewProps> = ({
       const capUgnot = Math.max(0, Math.round(Number(newCapGnot || "0") * 1_000_000));
       const windowCapUgnot = capUgnot * 5;
       const threshold = effectiveAccount.policy?.threshold ?? 1;
+      const windowBlocks = effectiveAccount.policy?.windowBlocks ?? 720;
       const requireUV = effectiveAccount.policy?.requireUV ?? true;
       const nonce = effectiveAccount.nonce ?? 0;
       const selectedKeyId = activeLocalKey.keyId || "k1";
 
-      const payload = `${threshold}|${capUgnot}|${windowCapUgnot}|${requireUV}`;
+      const payload = `${threshold}|${capUgnot}|${windowBlocks}|${windowCapUgnot}|${requireUV}`;
       const challenge = await buildSignetChallenge({
         chainId: network.chainId,
         accountId: activeLocalKey.accountId,
@@ -328,6 +330,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
         signed.sigHex,
         String(threshold),
         String(capUgnot),
+        String(windowBlocks),
         String(windowCapUgnot),
         String(requireUV),
         "0",

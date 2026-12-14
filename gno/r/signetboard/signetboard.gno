@@ -103,7 +103,10 @@ func (b *boardTarget) OnSignetAction(cur realm, action string, payload string) s
 			panic("signetboard: tip amount must be positive")
 		}
 		note := notes[noteID-1]
-		// Forward native ugnot sent by Signet's cur.Sub() account directly to the note author
+		// Verify exact conservation: tipAmt MUST match the ugnot transferred by r/signet in THIS call
+		if tipAmt != signet.CurrentActionAmount() {
+			panic("signetboard: tip amount must match attached Signet action ugnot")
+		}
 		rb := banker.NewReadonlyBanker()
 		if rb.GetCoin(cur.Address(), "ugnot") < tipAmt {
 			panic("signetboard: insufficient escrowed tip balance on board realm")
@@ -157,8 +160,12 @@ func GetNotesJSON() string {
 	sb.WriteString(`,"totalNotes":` + strconv.Itoa(len(notes)))
 	sb.WriteString(`,"totalTipsUgnot":` + strconv.FormatInt(totalTips, 10))
 	sb.WriteString(`,"notes":[`)
-	// Newest first
-	for idx := len(notes) - 1; idx >= 0; idx-- {
+	// Newest first (bounded to 100 notes to prevent query gas DoS)
+	minIdx := len(notes) - 100
+	if minIdx < 0 {
+		minIdx = 0
+	}
+	for idx := len(notes) - 1; idx >= minIdx; idx-- {
 		if idx < len(notes)-1 {
 			sb.WriteByte(',')
 		}
@@ -201,7 +208,12 @@ func Render(path string) string {
 		return sb.String()
 	}
 
-	for i := len(notes) - 1; i >= 0; i-- {
+	// Bound Render to newest 50 notes to guarantee query gas ceiling
+	minIdx := len(notes) - 50
+	if minIdx < 0 {
+		minIdx = 0
+	}
+	for i := len(notes) - 1; i >= minIdx; i-- {
 		n := notes[i]
 		badge := "EOA"
 		authorLink := "`" + n.AuthorAddr.String() + "`"
@@ -221,5 +233,6 @@ func escJSON(s string) string {
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	s = strings.ReplaceAll(s, "\n", `\n`)
 	s = strings.ReplaceAll(s, "\r", `\r`)
+	s = strings.ReplaceAll(s, "\t", `\t`)
 	return s
 }
