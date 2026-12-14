@@ -27,14 +27,19 @@ import (
 // under its isolated cur.Sub(id) address — zero Adena, zero seed phrase.
 type MyTarget struct{}
 
-func (MyTarget) ExecuteAction(cur realm, accountID, action, payload string) string {
-    caller := cur.Previous() // Isolated sub-realm address of the Passkey vault
-    _ = caller
-    return "executed:" + action
+func (*MyTarget) OnSignetAction(cur realm, action, payload string) string {
+    prev := cur.Previous() // Isolated cur.Sub(accountID) identity
+    host, accountID, isSub := chain.SplitPkgSubPath(prev.PkgPath())
+    if !isSub || host != signet.PkgPath {
+        panic("only callable via Signet Passkey vault")
+    }
+    tipUgnot := signet.CurrentActionAmount()
+    _ = tipUgnot
+    return accountID + ":" + action + ":" + payload
 }
 
 func Register(cur realm) {
-    signet.RegisterActionTarget(cross, MyTarget{})
+    signet.RegisterActionTarget(cross(cur), "myrealm", "My Passkey-native realm", &MyTarget{})
 }`;
 
 export const SdkView: React.FC<SdkViewProps> = ({ network }) => {

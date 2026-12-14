@@ -45,21 +45,8 @@ for entry in "${PACKAGES[@]}"; do
   echo "[mainnet] ${name} -> ${pkg_path}"
   echo "============================================================"
 
-  echo "[mainnet] Simulating addpkg on ${CHAIN_ID}..."
-  gnokey maketx addpkg \
-    -pkgdir "${full_dir}" \
-    -pkgpath "${pkg_path}" \
-    -gas-wanted "${GAS_WANTED}" \
-    -gas-fee "${GAS_FEE}" \
-    -max-deposit "${MAX_DEPOSIT}" \
-    -chainid "${CHAIN_ID}" \
-    -remote "${REMOTE}" \
-    -broadcast=true \
-    -simulate only \
-    "${KEY_NAME}"
-
   if [[ "${MODE}" == "--broadcast" ]]; then
-    echo "[mainnet] Broadcasting PERMANENT addpkg to ${CHAIN_ID}..."
+    echo "[mainnet] Simulating & broadcasting PERMANENT addpkg to ${CHAIN_ID} (single password prompt via -simulate test)..."
     gnokey maketx addpkg \
       -pkgdir "${full_dir}" \
       -pkgpath "${pkg_path}" \
@@ -73,6 +60,18 @@ for entry in "${PACKAGES[@]}"; do
       "${KEY_NAME}"
     echo "[mainnet] Live URL: https://gno.land/${pkg_path#gno.land/}"
   else
+    echo "[mainnet] Simulating addpkg on ${CHAIN_ID} (dry-run only)..."
+    gnokey maketx addpkg \
+      -pkgdir "${full_dir}" \
+      -pkgpath "${pkg_path}" \
+      -gas-wanted "${GAS_WANTED}" \
+      -gas-fee "${GAS_FEE}" \
+      -max-deposit "${MAX_DEPOSIT}" \
+      -chainid "${CHAIN_ID}" \
+      -remote "${REMOTE}" \
+      -broadcast=true \
+      -simulate only \
+      "${KEY_NAME}"
     echo "[mainnet] Dry-run simulation OK. Re-run with --broadcast when ready to deploy permanently."
   fi
 done
