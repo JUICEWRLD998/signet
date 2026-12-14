@@ -278,7 +278,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
                   size="sm"
                   variant="secondary"
                   disabled={busy}
-                  onClick={() => runBoardAction("TIP", String(p.id), 100_000)}
+                  onClick={() => runBoardAction("TIP", `${p.id}|100000`, 100_000)}
                   className="shrink-0"
                 >
                   <Coins className="h-3.5 w-3.5 text-primary" />

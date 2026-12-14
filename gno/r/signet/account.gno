@@ -6,8 +6,10 @@ import (
 	"chain/runtime"
 	"encoding/hex"
 	"strconv"
+	"strings"
 
 	"gno.land/p/g1dz8e8jwywzx5q285pyu8kkx2yxfqfcckkun02y/p256"
+	"gno.land/p/g1dz8e8jwywzx5q285pyu8kkx2yxfqfcckkun02y/webauthn"
 )
 
 func init() {
@@ -200,6 +202,9 @@ func CreateAccount(
 	if len(label) > 48 {
 		panic("signet: key label too long (max 48)")
 	}
+	if len(credIDHex) == 0 || len(credIDHex) > MaxCredIDHexLen {
+		panic("signet: invalid credIDHex length")
+	}
 	if perTxCapUgnot < 0 || windowCapUgnot < 0 {
 		panic("signet: spending caps cannot be negative")
 	}
@@ -309,9 +314,16 @@ func AddPasskey(
 	deadlineHeight int64,
 ) string {
 	assertNotPaused()
+	assertNotInAction()
 	acct := mustGetAccount(accountID)
+	if acct.Policy.Threshold > 1 {
+		panic("signet: account threshold > 1 requires multi-sig governance")
+	}
 	if len(acct.Keys) >= MaxKeysPerAccount {
 		panic("signet: maximum passkeys reached")
+	}
+	if len(newCredIDHex) == 0 || len(newCredIDHex) > MaxCredIDHexLen {
+		panic("signet: invalid newCredIDHex length")
 	}
 	if newOrigin == "" || len(newOrigin) > 128 {
 		panic("signet: invalid new WebAuthn origin")
@@ -368,7 +380,11 @@ func RevokePasskey(
 	deadlineHeight int64,
 ) {
 	assertNotPaused()
+	assertNotInAction()
 	acct := mustGetAccount(accountID)
+	if acct.Policy.Threshold > 1 {
+		panic("signet: account threshold > 1 requires multi-sig governance")
+	}
 	target := findActiveKey(acct, targetKeyID)
 	if target == nil {
 		panic("signet: target key not found or already revoked")
@@ -402,7 +418,11 @@ func UpdatePolicy(
 	deadlineHeight int64,
 ) {
 	assertNotPaused()
+	assertNotInAction()
 	acct := mustGetAccount(accountID)
+	if acct.Policy.Threshold > 1 {
+		panic("signet: account threshold > 1 requires UpdatePolicyMultiSig")
+	}
 	if threshold < 1 || threshold > countActiveKeys(acct) {
 		panic("signet: threshold must be between 1 and active key count")
 	}
@@ -416,6 +436,117 @@ func UpdatePolicy(
 		strconv.FormatInt(windowCapUgnot, 10) + "|" +
 		strconv.FormatBool(requireUV)
 	verifySinglePasskeyTx(cur, acct, authKeyID, "UPDATE_POLICY", accountID, 0, PayloadHashHex(payload), authDataHex, clientDataJSON, sigHex, maxRelayerFee, relayerFee, deadlineHeight)
+
+	acct.Policy = Policy{
+		Threshold:      threshold,
+		PerTxCapUgnot:  perTxCapUgnot,
+		WindowBlocks:   windowBlocks,
+		WindowCapUgnot: windowCapUgnot,
+		RequireUV:      requireUV,
+	}
+	settleRelayerFee(cur, acct, relayerFee)
+}
+
+// UpdatePolicyMultiSig allows a multi-sig (Threshold > 1) account to safely update its policy
+// only when authorized by M distinct active hardware Passkeys, preventing single-key escalation.
+func UpdatePolicyMultiSig(
+	cur realm,
+	accountID string,
+	keyIDsCSV string,
+	authDataCSV string,
+	clientDataJoined string,
+	sigsCSV string,
+	threshold int,
+	perTxCapUgnot int64,
+	windowBlocks int64,
+	windowCapUgnot int64,
+	requireUV bool,
+	maxRelayerFee int64,
+	relayerFee int64,
+	deadlineHeight int64,
+) {
+	assertNotPaused()
+	assertNotInAction()
+	acct := mustGetAccount(accountID)
+	checkDeadlineAndFee(maxRelayerFee, relayerFee, deadlineHeight)
+	if threshold < 1 || threshold > countActiveKeys(acct) {
+		panic("signet: threshold must be between 1 and active key count")
+	}
+	if perTxCapUgnot < 0 || windowCapUgnot < 0 || windowBlocks < 1 {
+		panic("signet: invalid spending cap or window parameters")
+	}
+
+	keyIDs := strings.Split(keyIDsCSV, ",")
+	authDatas := strings.Split(authDataCSV, ",")
+	clientDatas := strings.Split(clientDataJoined, "||SIGNET||")
+	sigs := strings.Split(sigsCSV, ",")
+
+	required := acct.Policy.Threshold
+	if required < 2 {
+		required = 2
+	}
+	if len(keyIDs) < required {
+		panic("signet: insufficient Passkey signatures for multi-sig policy update")
+	}
+	if len(keyIDs) != len(authDatas) || len(keyIDs) != len(clientDatas) || len(keyIDs) != len(sigs) {
+		panic("signet: mismatched multi-sig assertion array lengths")
+	}
+
+	// Fast-fail on duplicate or non-active keys BEFORE paying P-256 verification gas
+	seenKeys := make(map[string]bool)
+	trimmedKeyIDs := make([]string, len(keyIDs))
+	for i := 0; i < len(keyIDs); i++ {
+		kid := strings.TrimSpace(keyIDs[i])
+		if seenKeys[kid] {
+			panic("signet: duplicate Passkey in multi-sig: " + kid)
+		}
+		if findActiveKey(acct, kid) == nil {
+			panic("signet: passkey " + kid + " not found or revoked")
+		}
+		seenKeys[kid] = true
+		trimmedKeyIDs[i] = kid
+	}
+
+	payload := strconv.Itoa(threshold) + "|" +
+		strconv.FormatInt(perTxCapUgnot, 10) + "|" +
+		strconv.FormatInt(windowBlocks, 10) + "|" +
+		strconv.FormatInt(windowCapUgnot, 10) + "|" +
+		strconv.FormatBool(requireUV)
+	challenge := BuildChallenge(
+		runtime.ChainID(), PkgPath, acct.ID, acct.Nonce,
+		"UPDATE_POLICY_MULTISIG", accountID, 0, PayloadHashHex(payload),
+		maxRelayerFee, deadlineHeight,
+	)
+
+	verifiedKeys := make([]*Passkey, 0, len(trimmedKeyIDs))
+	verifiedResults := make([]webauthn.AssertionResult, 0, len(trimmedKeyIDs))
+	for i := 0; i < len(trimmedKeyIDs); i++ {
+		k, res := verifyPasskeyAssertion(acct, trimmedKeyIDs[i], challenge, authDatas[i], clientDatas[i], sigs[i])
+		verifiedKeys = append(verifiedKeys, k)
+		verifiedResults = append(verifiedResults, res)
+	}
+
+	usedNonce := acct.Nonce
+	acct.Nonce++
+	acct.TxCount++
+	totalVerifiedTxs++
+	for i, k := range verifiedKeys {
+		if verifiedResults[i].AuthData.SignCount > 0 {
+			k.SignCount = verifiedResults[i].AuthData.SignCount
+		}
+	}
+	lastRes := verifiedResults[len(verifiedResults)-1]
+	acct.LastTelemetry = LastAssertionTelemetry{
+		Height:     runtime.ChainHeight(),
+		Action:     "UPDATE_POLICY_MULTISIG",
+		KeyID:      keyIDsCSV,
+		SignCount:  lastRes.AuthData.SignCount,
+		UP:         lastRes.AuthData.UP,
+		UV:         lastRes.AuthData.UV,
+		Nonce:      usedNonce,
+		Relayer:    cur.Previous().Address(),
+		RelayerFee: relayerFee,
+	}
 
 	acct.Policy = Policy{
 		Threshold:      threshold,

@@ -8,6 +8,7 @@ const ALLOWED_FUNCS = new Set([
   "AddPasskey",
   "RevokePasskey",
   "UpdatePolicy",
+  "UpdatePolicyMultiSig",
   "SetGuardianHash",
   "CancelRecovery",
 ]);
@@ -47,8 +48,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const rawArgs = Array.isArray(body.args) ? body.args.map((a) => String(a)) : [];
 
     // Multi-sig verifies 2+ P-256 assertions; AddPasskey verifies 1 + precomputes 1 comb
-    const gasWanted = func === "ExecuteMultiSig" || func === "AddPasskey" ? 1_100_000_000 : 650_000_000;
-    const gasFeeUgnot = func === "ExecuteMultiSig" || func === "AddPasskey" ? 1_150_000 : 700_000;
+    const gasWanted =
+      func === "ExecuteMultiSig" || func === "UpdatePolicyMultiSig" || func === "AddPasskey"
+        ? 1_100_000_000
+        : 650_000_000;
+    const gasFeeUgnot =
+      func === "ExecuteMultiSig" || func === "UpdatePolicyMultiSig" || func === "AddPasskey"
+        ? 1_150_000
+        : 700_000;
 
     const out = await broadcastSignetCall({
       network,

@@ -156,7 +156,8 @@ func renderAccount(id string) string {
 		if k.Revoked {
 			status = "Revoked"
 		}
-		sb.WriteString("| `" + k.KeyID + "` | " + k.Label + " | " + status + " | `" + hex.EncodeToString(k.PubX[:8]) + "...` | `" + k.Origin + "` | " + strconv.FormatUint(uint64(k.SignCount), 10) + " |\n")
+		safeLabel := strings.ReplaceAll(k.Label, "|", "/")
+		sb.WriteString("| `" + k.KeyID + "` | " + safeLabel + " | " + status + " | `" + hex.EncodeToString(k.PubX[:8]) + "...` | `" + k.Origin + "` | " + strconv.FormatUint(uint64(k.SignCount), 10) + " |\n")
 	}
 	sb.WriteString("\n")
 

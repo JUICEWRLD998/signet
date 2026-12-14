@@ -21,6 +21,7 @@ const (
 	DefaultWindowBlocks     = int64(720)       // ~1 hour rolling spending window
 	MaxKeysPerAccount       = 8
 	MaxAccountIDLen         = 32
+	MaxCredIDHexLen         = 256
 	ProtocolVersion         = "v1.0.0"
 )
 
@@ -151,4 +152,8 @@ var (
 	dkimOrder           []string
 	dkimAnchors         map[string]*DKIMKeyAnchor
 	usedEmailNullifiers map[[32]byte]bool
+
+	// Cross-realm action execution guard & exact attached ugnot context
+	inAction           bool
+	activeActionAmount int64
 )

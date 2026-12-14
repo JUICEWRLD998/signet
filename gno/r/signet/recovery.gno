@@ -120,7 +120,11 @@ func SetGuardianHash(
 	deadlineHeight int64,
 ) {
 	assertNotPaused()
+	assertNotInAction()
 	acct := mustGetAccount(accountID)
+	if acct.Policy.Threshold > 1 {
+		panic("signet: account threshold > 1 requires multi-sig governance before changing guardian")
+	}
 	if timelockBlocks < MinTimelockBlocks {
 		panic("signet: timelockBlocks must be at least " + strconv.FormatInt(MinTimelockBlocks, 10))
 	}
@@ -177,6 +181,12 @@ func InitiateDKIMRecovery(
 	}
 	if newLabel == "" {
 		newLabel = "Recovered Passkey"
+	}
+	if len(newLabel) > 48 {
+		panic("signet: recovery key label too long (max 48)")
+	}
+	if len(newCredIDHex) == 0 || len(newCredIDHex) > MaxCredIDHexLen {
+		panic("signet: invalid recovery credIDHex length")
 	}
 
 	newPubX := decodeHexExact(newPubXHex, 32, "newPubX")

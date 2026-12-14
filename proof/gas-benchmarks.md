@@ -27,4 +27,17 @@
 | **`p/dkim.VerifyEmail`** (Full RFC 6376 RSA-2048 `.eml`) | **`~35,000,000`** | **1.2%** | **`0.035 GNOT`** |
 | **`cur.Sub()` Custody + Cross-Realm Identity + Banker Guard** | **`1,470,749`** | **0.05%** | **`0.0015 GNOT`** |
 | **`r/signet` + `r/signetboard` Cross-Realm Post + Tip** | **`~445,000,000` / tx** | **14.8%** | **`0.45 GNOT`** |
-| **`r/signet.Render` (`""` + `account/<id>` SVG + `dkim`)** | **`22,347,213` (all 3)** | **0.74%** | _Query (free)_ |
+| **`r/signet.Render` (`""` + `account/<id>` SVG + `dkim`)** | **`22,579,666` (all 3)** | **0.75%** | _Query (free)_ |
+
+## 3. Full Hardened Test Suite Summary (`./scripts/gno-test.sh -v ./gno/...`)
+
+All **23 tests across all 6 packages and realms PASS** after Phase 5 security hardening:
+
+| Package / Realm | Tests | Status | Total Suite Gas |
+|---|---:|---|---:|
+| `gno/p/p256` | 5 | PASS | `6,743,766,574` |
+| `gno/p/webauthn` | 3 | PASS | `3,041,792,688` |
+| `gno/p/rsa` | 3 | PASS | `16,815,870` |
+| `gno/p/dkim` | 2 | PASS | `458,995,627` |
+| `gno/r/signet` | 9 (incl. 7 adversarial suites) | PASS | `8,345,982,737` |
+| `gno/r/signetboard` | 1 (full cross-realm + spoof checks) | PASS | `1,805,147,899` |
