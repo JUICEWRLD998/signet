@@ -1,14 +1,16 @@
 # Secrets & keys
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 *.mnemonic
 *.seed
 keybase/
 
-# Onyx gpao byte-bump scratch files
+# Onyx gpao byte-bump scratch files & design tool cache
 rev.gno
+.taste-skill/
 
 # Internal planning notes (local only)
 BRIEF.md
@@ -21,6 +23,7 @@ build/
 .vercel/
 .next/
 coverage/
+*.tsbuildinfo
 
 # OS & editor files
 .DS_Store

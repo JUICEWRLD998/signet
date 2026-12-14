@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+/*
+ * Signet Design System — Achromatic Ledger (tasteskill v2 + Apple Design + Mobile Native)
+ * Cool ledger blue-grey ground (#f2f4f7), crisp 1px-ruled white surfaces (#ffffff),
+ * near-black primary actions (#141414), and deep cryptographic sapphire (#1d5fbf)
+ * reserved strictly for verified hardware enclave & DKIM proof data.
+ */
+:root {
+  --ground: #f2f4f7;
+  --surface: #ffffff;
+  --raised: #e8ecf1;
+  --border: #dfe4ea;
+  --rule: #edf0f4;
+  --control: #cdd4dd;
+  --text: #0a0a0a;
+  --muted: #5c6470;
+  --accent: #141414;
+  --sapphire: #1d5fbf;
+  --sapphire-soft: #e9f1fc;
+  --positive: #2e7d32;
+  --negative: #c4242a;
+  --warning: #92400e;
+  --pill-positive-bg: #dcfae5;
+  --pill-positive-ink: #04250e;
+  --pill-negative-bg: #ffedea;
+  --pill-negative-ink: #831c1e;
+  --pill-warning-bg: #fffbeb;
+  --pill-warning-ink: #92400e;
+  --pill-neutral-bg: #e8ecf1;
+  --pill-neutral-ink: #353c46;
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  background-color: var(--ground);
+  color: var(--text);
+  font-family: "Geist", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+body {
+  margin: 0;
+  background-color: var(--ground);
+  color: var(--text);
+  min-height: 100dvh;
+}
+
+.font-mono-code {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Instant pointer-down press feedback (Apple Design §1 + Emil Design Eng) */
+.pressable {
+  transition: transform 110ms var(--ease-out), background-color 140ms ease, border-color 140ms ease;
+}
+
+.pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Gate hover effects strictly to fine hover-capable pointers (mobile-native §1) */
+@media (hover: hover) and (pointer: fine) {
+  .hover-surface:hover {
+    background-color: var(--raised);
+  }
+  .hover-primary:hover:not(:disabled) {
+    background-color: #262626;
+  }
+  .hover-row:hover {
+    background-color: #f7f9fb;
+  }
+}
+
+/* Prevent iOS Safari auto-zoom on form inputs without disabling user zoom (mobile-native §4) */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.safe-bottom {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
