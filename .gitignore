@@ -7,6 +7,9 @@
 *.seed
 keybase/
 
+# Onyx gpao byte-bump scratch files
+rev.gno
+
 # Internal planning notes (local only)
 BRIEF.md
 research/

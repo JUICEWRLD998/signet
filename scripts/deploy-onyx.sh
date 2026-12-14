@@ -11,7 +11,7 @@ FILTER="${3:-all}"
 
 CHAIN_ID="onyx-1"
 REMOTE="https://rpc.onyx.testnets.gno.land:443"
-GAS_WANTED="${GAS_WANTED:-20000000}"
+GAS_WANTED="${GAS_WANTED:-150000000}"
 GAS_FEE="${GAS_FEE:-200000ugnot}"
 MAX_DEPOSIT="${MAX_DEPOSIT:-100000000ugnot}"
 
@@ -57,20 +57,7 @@ for entry in "${PACKAGES[@]}"; do
   # Mitigate gnolang/gno#6527: ensure byte-distinct upload so gpao never silently drops resubmission
   bump_rev_comment "${full_dir}"
 
-  echo "[onyx] Simulating addpkg..."
-  gnokey maketx addpkg \
-    -pkgdir "${full_dir}" \
-    -pkgpath "${pkg_path}" \
-    -gas-wanted "${GAS_WANTED}" \
-    -gas-fee "${GAS_FEE}" \
-    -max-deposit "${MAX_DEPOSIT}" \
-    -chainid "${CHAIN_ID}" \
-    -remote "${REMOTE}" \
-    -broadcast=true \
-    -simulate only \
-    "${KEY_NAME}"
-
-  echo "[onyx] Broadcasting addpkg..."
+  echo "[onyx] Simulating & broadcasting addpkg (single password prompt via -simulate test)..."
   gnokey maketx addpkg \
     -pkgdir "${full_dir}" \
     -pkgpath "${pkg_path}" \
