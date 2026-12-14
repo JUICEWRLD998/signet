@@ -31,7 +31,7 @@ bump_rev_comment() {
   local pkg_dir="$1"
   local rev_file="${pkg_dir}/rev.gno"
   local pkg_name
-  pkg_name="$(grep -m1 '^package ' "${pkg_dir}"/*.gno | awk '{print $2}')"
+  pkg_name="$(grep -hm1 '^package ' "${pkg_dir}"/*.gno | head -n1 | awk '{print $2}')"
   cat > "${rev_file}" <<EOF
 package ${pkg_name}
 
