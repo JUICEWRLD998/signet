@@ -8,12 +8,12 @@
 
 | Package / Realm | Live `onyx-1` Gas Used | Fee (`1 ugnot/1k`) | Status |
 |---|---:|---:|---|
-| `p/<addr>/p256` | `60,077,486` | `0.060 GNOT` | Simulated on `onyx-1` |
-| `p/<addr>/rsa` | `23,224,608` | `0.023 GNOT` | Live on `onyx-1` (block `1,851,675`) |
-| `p/<addr>/webauthn` | _pending deploy_ | — | Ready |
-| `p/<addr>/dkim` | _pending deploy_ | — | Ready |
-| `r/<addr>/signet` | _pending deploy_ | — | Ready |
-| `r/<addr>/signetboard` | _pending deploy_ | — | Ready |
+| `p/<addr>/p256` | `60,077,486` | `0.060 GNOT` | Live & GPAS `passed` on `onyx-1` |
+| `p/<addr>/rsa` | `23,224,608` | `0.023 GNOT` | Live & GPAS `passed` on `onyx-1` |
+| `p/<addr>/webauthn` | `30,723,333` | `0.031 GNOT` | Live & GPAS `passed` on `onyx-1` (block `1,851,996`) |
+| `p/<addr>/dkim` | `32,547,248` | `0.033 GNOT` | Live & GPAS `passed` on `onyx-1` (block `1,851,999`) |
+| `r/<addr>/signet` | `108,053,418` | `0.108 GNOT` | Live & GPAS `passed` on `onyx-1` (block `1,852,007`) |
+| `r/<addr>/signetboard` | `17,290,656` | `0.017 GNOT` | Live & GPAS `passed` on `onyx-1` (block `1,852,012`) |
 
 ## 2. Cryptographic & Protocol Execution Gas (GnoVM `v1.8.1` Measured)
 
